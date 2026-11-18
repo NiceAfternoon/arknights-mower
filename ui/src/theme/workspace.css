@@ -1,0 +1,75 @@
+:root {
+  /* 主背景贴近应用壳层的浅灰白，暖色收进卡片与局部面板，避免整页偏黄。 */
+  --gp-page: #f6f4ef;
+  --gp-page-edge: #faf9f7;
+  --gp-page-edge-soft: rgba(250, 249, 247, 0.92);
+  --gp-surface: #fffdf9;
+  --gp-surface-2: #f6f2e9;
+  --gp-surface-3: #ece7db;
+  --gp-rarity-surface-6: #f6e4cc;
+  --gp-rarity-surface-5: #fcfae7;
+  --gp-rarity-surface-4: #f6f1fb;
+  --gp-rarity-surface-low: #ffffff;
+  --gp-ink: #18191c;
+  --gp-ink-2: #3a3b40;
+  --gp-muted: #726f67;
+  --gp-faint: #96938a;
+  --gp-hair: rgba(24, 25, 28, 0.15);
+  --gp-hair-soft: rgba(24, 25, 28, 0.08);
+  --gp-accent: var(--mower-primary, #18a058);
+  --gp-accent-ink: #0c6c39;
+  --gp-accent-block: rgba(24, 160, 88, 0.1);
+  --gp-signal: #c4472e;
+  --gp-signal-block: rgba(196, 71, 46, 0.1);
+  --gp-warn: #b87a12;
+  --gp-warn-block: rgba(184, 122, 18, 0.12);
+  --gp-info: #2a6f9e;
+  --gp-info-block: rgba(42, 111, 158, 0.1);
+  --gp-ink-panel: #16171b;
+  --gp-ink-panel-2: #1f2126;
+  --gp-paper-on-ink: #f4f0e5;
+  --gp-muted-on-ink: rgba(244, 240, 229, 0.62);
+  --gp-hair-on-ink: rgba(244, 240, 229, 0.16);
+  --gp-accent-on-ink: #7fe0b0;
+  --gp-r-lg: 24px;
+  --gp-r: 16px;
+  --gp-r-sm: 10px;
+  --gp-r-xs: 6px;
+  --gp-font:
+    'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', 'Source Han Sans SC', system-ui, sans-serif;
+  --gp-display:
+    Bahnschrift, 'DIN Alternate', 'Segoe UI Variable Display', 'Arial Narrow', 'Microsoft YaHei UI',
+    sans-serif;
+  --gp-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, 'Microsoft YaHei UI', monospace;
+  --gp-shadow-float: 0 26px 60px -36px rgba(18, 18, 20, 0.55);
+  --gp-ease: cubic-bezier(0.22, 0.68, 0.24, 1);
+}
+
+html[data-mower-theme='dark'] {
+  --gp-page: #0d0e10;
+  --gp-page-edge: #121317;
+  --gp-page-edge-soft: rgba(18, 19, 23, 0.9);
+  --gp-surface: #17181c;
+  --gp-surface-2: #1e2025;
+  --gp-surface-3: #26282e;
+  --gp-rarity-surface-6: #2c241b;
+  --gp-rarity-surface-5: #24241b;
+  --gp-rarity-surface-4: #201c27;
+  --gp-rarity-surface-low: #17181c;
+  --gp-ink: #f2efe6;
+  --gp-ink-2: #d3d0c7;
+  --gp-muted: #a09d94;
+  --gp-faint: #7d7a72;
+  --gp-hair: rgba(242, 239, 230, 0.18);
+  --gp-hair-soft: rgba(242, 239, 230, 0.09);
+  --gp-accent: var(--mower-primary, #63e2b7);
+  --gp-accent-ink: #8ef0cb;
+  --gp-accent-block: rgba(99, 226, 183, 0.14);
+  --gp-signal: #e07a63;
+  --gp-signal-block: rgba(224, 122, 99, 0.14);
+  --gp-warn: #e5bd6d;
+  --gp-warn-block: rgba(229, 189, 109, 0.14);
+  --gp-info: #7fb6dc;
+  --gp-info-block: rgba(127, 182, 220, 0.14);
+  --gp-shadow-float: 0 26px 60px -30px rgba(0, 0, 0, 0.75);
+}

@@ -12,6 +12,11 @@ from arknights_mower.utils.csleep import MowerExit
 from arknights_mower.utils.recognize import RecognizeError, Recognizer, Scene
 
 
+@pytest.fixture(autouse=True)
+def isolated_recruitment_recording(monkeypatch):
+    monkeypatch.setattr(recruit, "RecruitmentRecorder", Mock())
+
+
 def result_frame(name, left=750):
     path = Path(__file__).parent / f"fixtures/recruit_result_{name}.png"
     crop = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)

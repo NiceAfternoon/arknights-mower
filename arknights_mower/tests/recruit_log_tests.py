@@ -51,6 +51,7 @@ def solver(caplog, monkeypatch):
     result.back = Mock()
     result.choose_time = Mock()
     result.wait_for_scene_stable = Mock(return_value=True)
+    result._save_manual_pending = Mock(return_value=True)
     return result
 
 
@@ -361,6 +362,7 @@ def test_obtained_result_is_reported_once_and_run_keeps_summary_private(
     solver.scene.return_value = Scene.RECRUIT_MAIN
     solver.check_current_focus = Mock()
     solver.add_recruit_param = Mock()
+    solver._observe_refresh_stock = Mock()
     notify = Mock()
     template = Mock()
     template.render.return_value = "rendered summary"

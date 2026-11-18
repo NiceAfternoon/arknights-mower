@@ -2,11 +2,11 @@
 
 ## 1. Scope
 
-`RecruitSolver` calculates recruitment tag results, applies the saved selection policy before queuing tag selection, and records operators obtained from completed slots.
+`RecruitSolver` calculates recruitment tag results, applies the saved selection policy before queuing tag selection, records operators obtained from completed slots, and records a pending manual choice when the policy leaves a rare tag group for the user.
 
 ## 2. Selection Policy
 
-`recruit_auto_5 = 1` selects five-star results automatically. `recruit_auto_5 = 2` leaves them for manual selection unless `recruit_auto_only5` is enabled and exactly one calculated choice remains. Existing equivalent-result collapsing occurs before this check. Manual handling sends the rare-tag notification, advances the recruitment slot and returns without queuing selection.
+`recruit_auto_5 = 1` selects five-star results automatically. `recruit_auto_5 = 2` leaves them for manual selection unless `recruit_auto_only5` is enabled and exactly one calculated choice remains. Existing equivalent-result collapsing occurs before this check. For a group left for manual selection, the solver stores a pending tag snapshot and advances the slot. It sends the rare-tag notification when it creates a snapshot or cannot save one. The user can queue a choice from the snapshot for a later run under [Manual Tag Selection](#manual-tag-selection).
 
 <a id="unfinished-support-robots"></a>
 ### Unfinished support robots
@@ -45,7 +45,257 @@ DEBUG records distinguish acquired results, confirmed arrangements, tag coordina
 
 When the solver starts collecting a finished recruitment or opens the tags for an eligible empty slot, it records that slot and binds subsequent observations to the same operation. Advancing ends the slot check. A failure or stop closes any open check with the corresponding state. Ending the slot check is distinct from starting a new recruitment. The [running log presentation](web-access.md#running-log-presentation) uses that association to present a summary and retain the complete source lines for copying. Confirmed starts say 开始招募，选择标签 followed by the chosen combination; empty choices retain the explicit 不选标签 wording. Historical start messages using 标签 remain readable.
 
-## 4. Verification
+## 4. Manual Tag Selection
+
+<a id="manual-tag-selection"></a>
+### Pending Snapshot and Execution
+
+When the selection policy leaves a six-star, support-robot or five-star group for the user, [`RecruitSolver`](../../arknights_mower/solvers/recruit.py) stores one pending snapshot before it advances the slot. The snapshot contains the observed tag group identity, the five recognized tags, the calculated combinations with their minimum-rarity candidates, the combination the solver would have chosen, and the policy reason. The solver still advances the slot and returns without selecting tags; storing the snapshot never changes the game operation, repeats a click or consumes a permit.
+
+The user chooses one to three tags for a pending group in the recruitment page. The instance database stores this workflow state separately from the append-only evidence; see [Pending Selection Storage](#pending-selection-storage). A later `RecruitSolver` run re-enters the slot and reads the tag page again. It applies the stored choice only when the freshly recognized five-tag set equals the pending snapshot tag set. It then selects the stored tags, sets the duration, starts the recruitment through the existing selection and start path, and marks the choice applied after the start is confirmed. The applied start is recorded through the existing raw events; the pending table is not evidence of a game transaction.
+
+Applying a choice requires an exact tag-set match. A changed tag group, an occupied slot, a changed account binding or a tag recognition mismatch invalidates the choice instead of selecting a different group. A missing recruitment permit leaves the choice queued with an explicit detail. Failures to read or write the pending state never repeat a game operation and never change the existing scheduling recovery behavior. The solver re-reads the queued choice before preparing tags and again before the start action: a choice cancelled or changed during the run therefore cannot start the earlier selection, and a failed start check skips the slot for this run. The solver does not wait or poll for user input.
+
+### Pending Selection Storage
+
+<a id="pending-selection-storage"></a>
+The instance database adds the `recruitment_manual_selection` table. Each row keeps its slot 1–4, tag group identity, policy reason, expected star, observed tag list, calculated combinations, recommended combination, user selection, duration, status, detail, account binding fields and timestamps. Statuses are `awaiting_choice`, `queued`, `applied`, `stale`, `cancelled` and `failed`; the active statuses are `awaiting_choice` and `queued`, and `failed` remains reserved for a non-retryable execution state.
+
+A pending row is created once per slot, tag group, active status and account binding; reopening the same group reuses it instead of creating a new sample or repeating the rare-tag notification. A new tag group for the same slot marks the earlier active choice stale with the detail `tag_group_replaced`, so one slot has at most one active manual choice. The row stores the account binding declared by the user at creation time and is only visible, selectable or executable under that same binding. Rows are not merged across accounts. Choosing again for the same row updates its selection; the operation is idempotent for an identical tag set.
+
+### Manual Selection Query
+
+`GET /recruitment/manual` and its `HEAD` representation require the current Web UI token and return `Cache-Control: no-store`. They return the active rows of the current account binding in decreasing creation order, at most 20, including the stored combinations and recommendation. Reading does not run a solver, contact a game service or change the game.
+
+`POST /recruitment/manual` accepts only `id` and `tags`. `id` identifies an active row of the current binding; `tags` contains one to three distinct tag names from that row observed group. The request is rejected when the tag set does not match a stored combination. A successful request stores the selection, derives the duration from the combination minimum rarity (3 hours 50 minutes for a one-star combination, 9 hours otherwise), passes through the queued status, and reports whether a recruitment task was queued. Submitting the same tags again is idempotent. Missing or foreign rows return HTTP 404; rows that already ended return HTTP 409; invalid parameters return HTTP 400. `DELETE /recruitment/manual/<id>` cancels an active row with the same token boundary and returns the cancelled row.
+
+When Mower is running, a successful submission appends one due `recruit` scheduler task and wakes the scheduler. An existing pending recruitment task is reused rather than duplicated. When Mower is not running, the choice stays `queued` and is applied by the next recruitment run; submitting the queued choice again requests an immediate task and otherwise keeps the stored selection. The page labels nine-hour top-operator and senior combinations as guaranteed and other combinations as conditional; when the exact selection has no combination, it names the fallback combination used for the guarantee. The response `scheduled` field reports only whether this submission queued a task; it does not confirm a start. A start is confirmed only by the later raw start observation.
+
+## 5. Raw Recruitment Records
+
+<a id="observed-recruitment-history"></a>
+### Observed Recruitment History
+
+[`RecruitSolver`](../../arknights_mower/solvers/recruit.py) records the native public-recruitment workflow through [`RecruitmentRecorder`](../../arknights_mower/utils/recruitment_record.py). The recorder preserves observations and attempted actions for recruitment slots 1–4. It does not change tag selection, consume an additional recruitment permit, request external statistics, or calculate aggregate probabilities. Recording failures leave the existing game operation and its recovery behavior in control; they do not repeat a click or add a scheduling wait.
+
+The existing instance database at `@app/tmp/data.db` stores an append-only event table and the latest recording state for each observed slot. Database placement follows the instance data space used by [`record._conn`](../../arknights_mower/solvers/record.py). One recorder call commits its events and slot checkpoint in the same transaction; a failed checkpoint does not leave its event insertions committed. The slot state supports recording continuity; it does not establish the identity of the logged-in game account.
+
+Each event exposes these fields:
+
+| Field | Meaning |
+| :--- | :--- |
+| `id` | Increasing database cursor; query ordering uses this value rather than the system clock. |
+| `event_id`, `schema_version` | Persistent event identity and payload schema version. The current schema version is `1`. |
+| `kind`, `slot`, `run_id` | Observation or attempted action, recruitment slot 1–4, and the recorder run that produced it. |
+| `tag_group_id`, `recruitment_id` | Known recording identities for the tag group and recruitment attempt; unavailable identities remain null. |
+| `occurred_at` | Observation time as Unix seconds. It is not the game's completion timestamp. |
+| `payload` | Event-specific values, including recognition evidence and continuity information. |
+| `source`, `link_status` | The collector (`mower`) and the evidence available for associating this event with another observation. Tag-group origins are recorded separately in `payload.source`. |
+| `app_version`, `resource_version`, `data_fingerprint` | Software, recognition-resource and recruitment-data provenance available to the recorder. |
+| `account_uid`, `server` | The user's explicitly selected recruitment account and channel, when bound; otherwise null. `account_provenance: user_bound` identifies that declaration, without claiming recognition of the game UID. Device configuration and instance names are not substituted. |
+
+The raw event kinds preserve the following information:
+
+| Event kind | Recorded information |
+| :--- | :--- |
+| `slot_observed` | The observed `available`, `recruiting`, `completed` or `locked` slot state, and the recruitment-permit count when read. |
+| `tags_observed` | Tag observations in screen order as `{tag, x, y, score}`, the tag-group source, and continuity information. `complete` checks that five distinct tag names were read; it does not establish recognition accuracy. The matcher score is retained as evidence, not interpreted as a probability. |
+| `refresh_requested`, `refresh_confirmed` | The refresh attempt and the observed return from its confirmation flow. These observations are not server transaction records. |
+| `start_requested`, `start_confirmed`, `start_observed` | The intended selection, duration, calculated rarity and minimum-rarity candidates. A pending start confirmed in the same run differs from a recovered pending start observed to be recruiting; a running slot without such a request is recorded through `slot_observed`. |
+| `collection_requested` | The attempt to open an observed completed recruitment. |
+| `result_observed`, `result_reobserved` | Recognized operator ID, name, star count, matcher score and the operator's tag snapshot when available, or another observation of a previously recorded result. Older results can have no operator-tag snapshot. |
+| `recognition_failed`, `decision` | An unreadable observation or the solver's handling decision, including its reason, relevant selection and calculated tag combinations when available. |
+
+### Tag Groups and Incomplete History
+
+The tag-group source distinguishes `first_seen`, `after_refresh`, `after_collection` and `unknown`. Seeing a group for the first time does not prove that the game generated it during this run. Reopening or recognizing an unchanged group does not by itself create a new confirmed sample. An observed refresh can produce the same five tags again, so a confirmed refresh creates another group even when its contents match the previous group.
+
+The recorder preserves slot continuity across runs without asserting that manual actions or account changes did not occur while Mower was absent. Recovered observations carry `recovered_unverified` continuity and candidate identities where appropriate. A recovered tag group or recruitment is not promoted to a confirmed association solely because its slot, tag text or operator name matches.
+
+A newly observed tag group invalidates pending start and refresh associations belonging to the previous group while retaining their original events. A completed or locked slot also invalidates an unconfirmed start request. Changed selections or durations create another start-request event rather than reusing an unrelated pending request.
+
+A single solver run can collect the previous recruitment and start another recruitment in the same slot. Their identities remain separate. A result with no established start or tag group remains an incomplete observation; the recorder does not invent its start time, selected tags or duration. A result already saved before dismissal can be observed again after restart; `result_reobserved` retains that observation and its previous event reference rather than asserting a second confirmed acquisition.
+
+Only screens reached by the existing recruitment policy contribute observations. A slot skipped before its tag page is opened has no observed tag group; missing observations are not zero occurrences. A manual-handling decision records what Mower left for the user, not what the user subsequently selected.
+
+Tag and result matching currently choose the highest template score without a calibrated acceptance threshold. The records preserve those scores and recognition failures for later assessment. They do not claim complete coverage, exact tag-drop probabilities, actual certificate rewards, or recruitment-slot utilization. Actual completion times, expedited recruitment and unobserved manual operations remain unknown unless separately observed.
+
+### Raw Record Query
+
+`GET /recruitment/events` returns the current instance's raw events; its `HEAD` representation uses the same authorization boundary. These are non-public user records, so the existing Web UI token is required before query parsing or database access under the [Arknights Mower Web Access subsystem description](web-access.md#1-session-boundary). There is no remote write or external-upload endpoint.
+
+| Parameter | Meaning and bound |
+| :--- | :--- |
+| `after_id` | Integer cursor from `0` through `2**63 - 1`, default `0`; only events with a greater `id` are returned. |
+| `before_id` | Optional integer cursor from `0` through `2**63 - 1`; returns the nearest events with a smaller `id` for older-page reads. It cannot be combined with `after_id`. |
+| `limit` | Integer page size from 1 to 200, default `100`. |
+| `slot` | Optional recruitment slot from 1 to 4. |
+| `kind` | Optional supported event kind. |
+| `start`, `end` | Optional finite, nonnegative Unix-second bounds below `253402300800` on `occurred_at`, using `[start, end)`; paired bounds must be increasing. Either bound can be omitted. |
+
+The response contains `events`, `next_cursor` and `has_more`. Events are ordered by increasing `id`, and each query fetches a bounded page. For forward pages, `next_cursor` is the last returned event ID, or the supplied `after_id` for an empty page, and `has_more` refers to further newer events matching the same filters. For a `before_id` request, the nearest older events are returned in increasing `id` order; `next_cursor` is the oldest returned event ID, or the supplied `before_id` for an empty page, and `has_more` refers to further older events matching the same filters. Filtering uses recorded observation times and does not infer missing game actions. Invalid parameters return HTTP 400. Missing or invalid credentials return HTTP 403 before the storage reader runs. Database read failures return HTTP 500 without a local path, and responses carry `Cache-Control: no-store`. Querying does not run the solver, contact a game service or compute statistics.
+
+### Last Observed Recruitment Overview
+
+`GET /recruitment/overview` and its `HEAD` representation require the same Web UI token before reading records and return `Cache-Control: no-store`. The reader uses one database read transaction to return four slots in slot-number order and at most the latest 50 raw events in decreasing insertion-ID order. It does not contact the device or game service, change recruitment, or query external statistics. Read failures return a generic HTTP 500 response without a local database path.
+
+The response contains `generated_at`, `slots` and `recent_events`. `generated_at` is the service's query time, not a new game observation. Each slot contains:
+
+| Field | Meaning |
+| :--- | :--- |
+| `slot`, `state`, `observed_at` | Slot 1–4, its last observed `available`, `recruiting`, `completed`, `locked` or `unknown` state, and the time of the evidence for that state. An unobserved slot remains unknown with no observation time. |
+| `tags`, `tag_group_id`, `tag_observed_at` | An eligible observed tag group and its own observation time; unavailable or unrelated groups remain null. |
+| `selected_tags`, `duration_minutes` | The recorded selection and duration of a confirmed, associated start. Null means unavailable; an empty tag list means the recorded start selected no tags. |
+| `started_at`, `expected_finish_at` | The observation confirming that start, and its estimated finish while the slot is observed recruiting. The estimate adds the recorded duration to the confirmation observation; it is not the game's exact start or completion timestamp. |
+| `last_result` | The most recently recognized operator at this slot, with its ID, name, stars, recognition quality and observation time. This remains separate from the currently displayed tag group and is not a new-acquisition counter. |
+| `link_status` | The association evidence carried by the selected state observation. |
+
+The latest applicable raw event supplies state evidence. A tag-page observation can establish an available slot, a confirmed or recovered running observation can establish recruiting, and a result-page observation can establish completed. Reaching `expected_finish_at` does not change recruiting to completed. A checkpoint without usable raw state evidence does not establish a current state.
+
+The reader attaches selection and timing only when the state evidence itself has `same_run` association and leads to a same-run confirmed start, its original request and the same active tag group. Recovered candidate associations do not supply a confirmed timer or reuse an earlier recruitment's tags. A newly observed tag page can still supply its directly read tags without a confirmed recruitment association. A new available-slot observation hides the previous tag display until that slot's tags are observed again. The independent `last_result` may therefore describe the previous recruitment while the displayed tags belong to a newer one. State and result selection use the current account-binding identity; an unbound overview uses only unbound observations. Switching or cancelling a binding does not display the prior binding's slot states, while the recent-event window retains its original records.
+
+[`RecruitmentStats.vue`](../../ui/src/pages/RecruitmentStats.vue) presents the stored overview and the aggregate statistics at `/record/recruitment`. The page uses the same [view navigation](../../ui/src/components/WorkspaceViewNav.vue) as Growth Planning for 总览, 招募结果, 标签统计 and 记录. The `view` query parameter defaults to 总览. Selecting a view replaces that parameter without adding history entries. In 总览, the header summarizes the counts of last observed slot states and the earliest known estimated finish among recruiting slots. A missing finish time remains unknown, and an elapsed estimate requests observation confirmation without changing the slot state. The header distinguishes the latest slot observation from the saved-record query time. Its pending-choice button reports choices awaiting selection. Queued choices remain separate, and an unread or failed queue is not labelled empty. Refreshing reads saved records and does not refresh in-game tags.
+
+The 总览 header presents the saved recruitment-permit count under the [warehouse-count rules](#warehouse-counts). 库存来源与设置 expands the observation time, account scope, recruitment interval, three-star permit threshold, five-star policy and support-robot tag choice. The header reads existing settings from the shared configuration store. 公招设置 opens the recruitment editor at `/task-settings#task-recruit`. Other views use a compact header.
+
+The 总览 view lists all four slots with their last observed state, tags, confirmed selection, countdown estimate and last result. The header action expands 手动处理 and moves focus to its controls. Users can also expand it from below the slot list. A ranking shows up to six operators by recorded result count, alongside totals for confirmed starts, recognized results and top-operator tags. State wording, unknown placeholders, countdown state and uncertain association badges follow the overview fields above. Reaching the estimated finish time leaves the observed slot state in place until the next observation.
+
+The 招募结果 view puts the star filter next to the operator list it filters. Users can expand recent records and slot usage, guarantees, or certificates, inventory and robot potentials. The 标签统计 view pairs tag distribution with the selected tag's details. Users can expand rare-tag intervals and recent records, daily results and refresh statistics. Range and slot controls request `/recruitment/statistics` independently of the overview while retaining the applied labels for any previous result still shown. The 记录 view presents the event timeline, filters and pagination together. Active manual choices, account binding and calculation notes remain available in expandable panels.
+
+The page's [`overview` loader](../../ui/src/recruitment/overview.js) and [`manual` loader](../../ui/src/recruitment/manual.js) use a 15-second request timeout. A later request invalidates an older response, and unmounting invalidates in-flight requests. A failed refresh preserves the last loaded data with an explicit stale-data message; missing slots keep their unknown placeholders and the client does not infer completion from its own clock. After a manual submission that reported a scheduled recruitment task, the page polls the manual list and overview for a bounded period so the waiting and started states can replace each other; polling stops after 20 attempts or when the choice leaves the active list or the slot is observed recruiting.
+
+<a id="recorded-recruitment-statistics"></a>
+## 6. Recorded Recruitment Statistics
+
+[`query_statistics`](../../arknights_mower/utils/recruitment_statistics.py) computes statistics from the complete saved history selected by the query. Its samples are independent of the overview's latest-50-event window. The reader uses one SQLite read transaction and consumes event rows in batches rather than retaining the complete event history in memory. It does not contact a device, refresh in-game tags or fetch community statistics.
+
+`GET /recruitment/statistics` and its `HEAD` representation require the current Web UI token before parsing parameters or importing the statistics reader. Responses use `Cache-Control: no-store`. Optional `start` and `end` are finite, nonnegative Unix seconds below `253402272000`, using `[start, end)` with increasing paired bounds. This upper bound permits conversion to the statistics' UTC+8 calendar. The optional `slot` selects slot 1–4. Omitting the bounds selects all saved history. Invalid query parameters return HTTP 400. Read failures return a generic HTTP 500 response without a local path.
+
+### Samples and Denominators
+
+A tag sample is the first complete observation of one persistent `tag_group_id`: five distinct, nonempty tag names. Group identity is resolved before filtering its first complete observation by time and slot. Reopening or recovering the same group does not produce another sample, and an observation inside the selected period does not move an older group's first complete observation into that period. Incomplete groups and repeated observations are reported separately.
+
+Tag appearance rate divides the number of complete groups containing the tag by the selected complete-group count. Each slot uses its own complete-group denominator. The five tags in a group each contribute one appearance, so the sum of all tag appearance rates is five when samples exist. A pair's same-group rate uses the complete-group denominator; its two conditional rates use the corresponding individual tag's appearance count. A zero denominator produces null, displayed as an unavailable rate rather than zero percent.
+
+`first_seen` means first observed, not proven newly generated. Confirmed-new groups are separately identified from same-run `after_collection` or `after_refresh` observations. All rates describe recorded samples under the user's visit, selection and refresh policy. They do not establish the game's underlying probabilities or fill unobserved periods.
+
+### Time and Associations
+
+Tag statistics use the group's first complete observation time. Confirmed starts, recognized results and confirmed refreshes use their respective event observation times. A result or refresh inside the selected period can use reliable contextual evidence from outside that period; that context does not add an older tag group or start to the period's counts.
+
+Selection-dependent result statistics require `result_observed`, a same-run confirmed start, its original request, and matching run, slot and recruitment identities. Candidate identities and `recovered_unverified` associations do not satisfy this requirement. `result_reobserved` remains a separate observation count and is not counted as another acquisition. Star and operator distributions use recognized first-result events; unpaired results remain visible in coverage instead of being assigned a selection.
+
+Opportunity handling describes tag groups first observed in the selected period and handling events also observed during that period. A manual-retained group has a recorded manual-handling decision and no confirmed start in the selected period. Its later unobserved or out-of-period handling is not reported as a missed recruitment or failed result.
+
+Each tag's average appearance interval uses complete-group ordinal distances between at least two appearances in the selected sample. It remains null with fewer appearances. Groups since the last appearance remain null if none was observed in that sample. The longest sequence without the tag includes the observed leading and trailing segments; neither segment establishes a complete interval extending beyond the recorded sample.
+
+Daily start averages divide confirmed starts by the number of UTC+8 calendar dates touched by the selected period. An exclusive end at midnight does not include the following date. An omitted boundary uses the corresponding first or last recorded event; a slot with no events has no daily average. A rolling seven-day period can touch eight calendar dates. This calendar denominator is independent of the daily series' 90-day display limit and does not establish uninterrupted observation during those dates.
+
+### Statistics Provided
+
+| Output | Meaning and limit |
+| :--- | :--- |
+| Summary and four slot rows | Confirmed starts, calendar-day start averages, recovered running observations, recognized results, reobserved results, star counts and rates, complete tag groups, refreshes and rare-tag counts. Four- and five-star-or-higher guarantee rates use groups with known calculations. |
+| Per-tag rows | Appearance count and rate, per-slot counts and rates with their sample counts, source breakdown, confirmed selections, eligible tag-drop inference counts and appearance intervals. Known tags with no appearances remain listed. |
+| Same-group tag pairs | Pair count, same-group rate and both conditional rates. The response returns at most the leading 1000 pairs and explicitly reports truncation. |
+| Rare-tag records | High-rarity and support-robot tag appearances, intervals and at most the latest 20 group observations for each rare tag. Each record includes saved singleton candidate combinations, when available, and reliably associated selections and results inside the selected period. |
+| Available guarantees | The highest guarantee in the group's saved calculation snapshot, separately from the selection policy's preferred rarity. Groups without a compatible calculation remain unknown and do not become no-guarantee samples. |
+| Opportunity handling | Four-star-or-higher tag groups, confirmed starts, manual retention, associated recognized results and groups without established handling. Results are a subset of started groups, not another mutually exclusive branch. |
+| Refresh results | Observed refreshed tags, known post-refresh guarantees and comparable before/after guarantees have separate coverage. Direct rare-tag appearances do not require a known pre-refresh calculation; improved, equal and decreased guarantees require both snapshots. |
+| Result outcomes | Results above or below the selected guarantee, no-guarantee four- and five-star results, and four-star-or-higher selections ending in a three-star result, with eligible paired-result denominators. |
+| Operator rows | Recognized result count and rate for each recorded operator, with slot counts. These do not establish account ownership or potential progression. |
+| Daily series | Daily observations in `Asia/Shanghai`, using each metric's own event time. At most the latest 90 days are returned, with truncation identified; the selected-period totals are not limited to those days. |
+
+Guarantee calculations use the stored `calculated` combinations for the same tag group and recruitment-data fingerprint. The selected `expected_star` can reflect a deliberate support-robot choice and is not substituted for the highest available guarantee. More than one usable guarantee combination in a group can include overlapping or nested combinations; it does not mean the group can produce multiple operators.
+
+Saved `char_ids` contain only the candidates at a combination's minimum rarity. A singleton therefore identifies a unique minimum-rarity candidate, not every operator that can appear from that combination. The result can still have a higher rarity; the six-star upper limit makes this distinction unnecessary only for a six-star guarantee. Rare-tag records do not reconstruct historical candidate pools from a different recruitment-data version.
+
+The saved subcombination calculations also support a bounded view of which tags a guarantee depends on when one selected tag is removed. Missing subcombinations remain unknown; a known nine-hour selection can supply the three-star baseline for the empty subset, including from reliable contextual evidence outside the period. The combination's selection count requires a confirmed start inside the selected period. This is a calculation property, not a measured tag-drop probability. The response returns at most 30 dependency rows and reports truncation.
+
+[`RecruitResults.vue`](../../ui/src/recruitment/RecruitResults.vue) presents the recorded results, operator counts, certificate and inventory figures, current robots and outcome comparisons. [`RecruitInsights.vue`](../../ui/src/recruitment/RecruitInsights.vue) presents rare-tag records, tag appearance and interval data, tag pairs, refresh results and the daily series; [`DailyPulse.vue`](../../ui/src/recruitment/DailyPulse.vue) draws the bounded daily chart with a canvas renderer. [`RecruitRecords.vue`](../../ui/src/recruitment/RecruitRecords.vue) presents the recent-event window, older pages and the recorded-data limits. These components select and filter the same statistics response locally; the statistics loader uses a 15-second timeout, invalidates superseded requests and stops accepting responses after unmounting. A failed request preserves the last successful statistics with their applied range; selecting a new range does not relabel old results as new ones. These requests are independent of the four-slot overview and recent-event filter.
+
+Public-recruitment view changes stay within the mounted page and retain the current
+URL parameters, including the Web UI token. The empty results view's 查看公招位
+button uses the same view-selection action as the tabs, without reloading the document.
+
+### Tag-Drop Inference and Missing Data
+
+Tag-drop inference compares the recorded selection with the recognized operator's saved `operator_tags`. If that snapshot is unavailable or invalid, the current recruitment data can be used only when its fingerprint matches the result's recorded fingerprint and contains that operator. Unavailable attributes remain unknown. A selected tag not satisfied by those attributes is reported as a suspected dropped tag based on the recognized result. This does not establish direct observation of a crossed-out tag or remove recognition-error uncertainty.
+
+Each tag's inference rate uses results in the selected period where that tag was selected and operator attributes can be evaluated. It does not use the count of starts in the selected period: a reliable start can predate the selected result period. Results without a reliable association, without selected tags or without usable operator attributes do not enter the corresponding tag-drop denominator.
+
+The page explains the inputs and calculation method beside each statistic. Certificate estimates and the convertible value of full-potential tokens appear in the results view; refresh counts and before/after tag comparisons appear in the tag statistics view. The response keeps `unavailable` as an empty compatibility list instead of presenting a fixed list of missing features. Actual token-exchange receipts remain null until an exchange is observed. Office recovery statistics use the [office and recruitment observations](#office-refresh-observations) below.
+
+<a id="office-refresh-observations"></a>
+### Office Refresh Observations
+
+[`recruitment_refresh_reader.py`](../../arknights_mower/utils/recruitment_refresh_reader.py) reads the available tag refreshes and remaining recovery time from the recruitment main page and the office's lower-left panel. The office also supplies the recovery percentage. Both office views use the same panel coordinates: opening resident details leaves these fields visible. All values in one observation come from the same 1920×1080 frame. A readable zero is retained; unreadable counters produce no observation, while unreadable countdowns or percentages remain null. At three available refreshes, the observation has no running countdown.
+
+The existing recruitment main-page visits collect the shared counter. Office visits collect the panel after reading residents; if the current task already plans an office staffing change, the earlier patrol read is skipped. Staffing execution collects the panel after the change and successful resident readback. It retains the open resident panel and adds no taps, page transitions, waits or scheduler tasks. Read or persistence failures leave the existing recruitment and staffing operations in control. Cancellation and device recovery retain their normal handling.
+
+[`recruitment_refresh.py`](../../arknights_mower/utils/recruitment_refresh.py) appends observations to `recruitment_refresh_observation` in the existing instance database. Each observation keeps its source, time, counter, countdown, optional percentage and residents, staffing-change flag, account binding and the last recruitment-event cursor. The `office` block in `/recruitment/statistics` is shared by all recruitment slots: date filters select its historical statistics, while a slot filter leaves it unchanged. The existing Web UI token boundary protects this data. `latest` describes the current binding's latest saved reading independently of the date range; an office reading retains its own time when a later recruitment-page reading supplies a newer counter.
+
+The recovered-count total adds each interval's ending counter minus its starting counter plus recorded, same-binding confirmed refresh uses between their event cursors. The interval belongs to the period containing its ending observation. A negative balance leaves that interval out of the recovery total. No comparable observations yields null; a measured interval with no recovery yields zero. This calculation uses the recorded uses, including uses from any recruitment slot.
+
+The full-capacity duration is an estimate between observations, clipped to the selected period. The reader estimates a recovery cycle from the office countdown divided by the uncompleted fraction, then replays recorded refresh uses and recovery deadlines up to the next observation. The estimate contributes only when its ending counter and available countdown agree with the new reading. The percentage is rounded in the game, so the derived cycle and full-capacity duration remain estimates. Staffing or observed recovery-rate changes end the previous rate estimate; the new reading supplies the following interval's rate. A missing starting countdown leaves that interval unestimated while retaining the previously established cycle. Available-counter changes still contribute to recovery counts across staffing changes. Estimated missed refreshes divide accepted full-capacity time by the corresponding estimated cycle. History stops at the last observation, and a backwards clock reading breaks interval continuity.
+
+The page labels the shared counter 公招刷新次数 and presents its last observation time, next recovery time, latest office percentage and historical totals. Client time may mark a recovery as expected, but only a new game observation changes the available count.
+
+### Recorded Slot Usage
+
+`slot_usage` estimates recruiting, completed-but-uncollected and available time between recorded slot observations, clipped to the selected time range. A confirmed start supplies the chosen duration; reaching its estimated end divides that interval into recruiting and waiting-for-collection time. An earlier observed completion or result ends recruiting at that observation. The last observation does not extend to the query time. Locked intervals and intervals without a usable state or associated start are reported separately from known open-slot time.
+
+Each slot's usage rate divides its estimated recruiting seconds by its known open-slot seconds. The total divides the summed recruiting seconds by the summed known open-slot seconds, so slots are weighted by observed time. A zero denominator returns null. These estimates describe the recorded intervals, including their observation gaps; manual operations or expedited recruitment between observations can change the actual durations. The page labels the metric as an estimate and displays its recorded-time denominator.
+
+### Warehouse Counts
+
+The response's `inventory` reads the warehouse database for `高级凭证` (yellow certificates, `4004`), `资质凭证` (green certificates, `4005`) and `招聘许可` (recruitment permits, `7001`). It uses the same saved counts as the warehouse reader, with a bounded read of these three items and any known per-item observation timestamp. It does not invoke the warehouse-page merge, create placeholder files, write inventory, scan the game or contact Skland.
+
+These counts describe the latest saved warehouse inventory and are independent of historical time and recruitment-slot filters. Missing or invalid counts remain null; an explicitly recorded zero remains zero. A missing or invalid observation timestamp remains null rather than being replaced by query time. The source is the warehouse record, without inferring whether a scan or cloud synchronization supplied it. `account_known` remains false because these inventory rows have no account binding. The page displays the counts separately from recruitment rewards and does not treat inventory differences as recruitment receipts.
+
+### Current Support-Robot Potential
+
+The statistics response's `current_potential` reads the instance's existing Skland roster through [`get_cultivate_snapshot`](../../arknights_mower/utils/mastery_recommendation.py), which shares the validated `@app/tmp/cultivate.json` cache with other roster readers. Reading recruitment statistics does not log in, contact Skland or modify that cache. A subsequent statistics read observes changes saved by the normal roster synchronization. This current snapshot is independent of the historical time and recruitment-slot filters.
+
+`robots` lists the recruitment resource's operators with the support-robot tag. A valid full roster establishes whether each listed operator is owned. A zero-based integer `potentialRank` from 0 through 5 becomes displayed potential 1 through 6, with `remaining` equal to six minus that potential. Missing or invalid ranks remain unknown; they do not become one potential. An unavailable roster leaves ownership and potential unknown, rather than declaring operators unowned. `owned` and `full_potential` count known current ownership and known full potential.
+
+`observed_at` uses a valid Skland payload `timestamp`; an inventory-only observation timestamp does not establish the roster's observation time. `account_known` reports whether the cached player binding supplies a valid UID, without returning the UID, nickname or credentials. It does not establish that the recruitment events belong to that account: their account fields can still be unknown. This block remains the most recent Skland cache, which can differ from the explicitly bound recruitment account. That account's historical changes appear separately in the rewards block below. Remaining potential levels also do not establish the number of future recruitments needed, because owned tokens and token use are not associated here.
+
+### Saved Potential Snapshots and Recruitment Account
+
+After each successful Skland roster synchronization, [`save_potential_snapshot`](../../arknights_mower/utils/recruitment_snapshot.py) appends the validated roster and available item counts to the instance database. The synchronization loop supplies that response's binding directly: `(account_uid, channel_id)` separates accounts and channels even when multiple bindings overwrite the same current cache. Missing identity is not guessed. Snapshot failure logs a warning and preserves the successful roster synchronization; it does not repeat a request or game operation.
+
+Each snapshot retains its stable ID, source timestamp when valid, request-start observation time, save time, per-operator raw potential ranks and ownership set, and optional item counts. Identical source time and normalized content deduplicate without rewriting the earlier observation; changed content remains separate evidence. Missing ranks and missing item lists remain unknown. Paginated internal reads use insertion IDs with at most 200 snapshots per page.
+
+`GET /recruitment/account` and its `HEAD` representation return masked account choices from saved snapshots and the currently available roster cache. Reading choices does not save a snapshot or create a binding. `POST /recruitment/account` accepts only `account_key`, an opaque key from those choices, to declare which account future recruitment records belong to. Selecting a cached account can save its initial snapshot without a network request. `DELETE /recruitment/account` stops that assignment. All methods require the current Web UI token before parsing or accessing storage, and return `Cache-Control: no-store`; failures do not disclose local paths or credentials.
+
+The first binding and each account change receive a new binding ID. Repeating the same selection retains the existing ID and binding time. Recording clears a slot's old checkpoint when its binding ID changes, and never assigns a binding created after that observation's time. Cancellation preserves all historical events. A binding is the user's account declaration, not automatic verification of the game UID; changing the logged-in game account requires changing this selection.
+
+A first recognized result freezes the eligible potential snapshot ID available when it was recorded. The snapshot must have the same account and channel, and its request, source and save timestamps cannot be later than the result. Conflicting rosters at the same source time do not establish a baseline. Later synchronization does not fill a previously missing result baseline or change past account fields.
+
+### Potential Changes and Certificate Estimates
+
+The response's `rewards` uses [`query_rewards`](../../arknights_mower/utils/recruitment_rewards.py) for the current explicitly bound account. Result metrics follow the selected result time and slot; earlier results from all slots still contribute the known lower bound on that operator's standard-acquisition count. Unbound events remain separately counted and are never assigned to a chosen account retrospectively. Reobserved results do not add another acquisition.
+
+Public recruitment is standard acquisition. Standard and kernel acquisition counts are separate, and potential does not substitute for either count, as explained by the [official recruitment FAQ](https://customer-service.hypergryph.com/app/arknights/question/ART176758379983781242612247), the [official rule change](https://ak.hypergryph.com/news/2023033352) and [PRTS's certificate table](https://prts.wiki/w/%E9%87%87%E8%B4%AD%E4%B8%AD%E5%BF%83#%E5%87%AD%E8%AF%81%E7%9A%84%E8%8E%B7%E5%8F%96%E6%96%B9%E5%BC%8F). The calculation uses these amounts:
+
+| Rarity | First standard acquisition | Standard acquisitions 2–6 | Standard acquisitions 7 onward | Ordinary token conversion after full potential |
+| :--- | :--- | :--- | :--- | :--- |
+| 1–2 stars | 1 yellow certificate | 1 green certificate | 1 green certificate | 1 green certificate |
+| 3 stars | 1 yellow certificate | 5 green certificates | 5 green certificates | 5 green certificates |
+| 4 stars | 1 yellow certificate | 30 green certificates | 30 green certificates | 1 yellow certificate |
+| 5 stars | 1 yellow certificate | 5 yellow certificates | 8 yellow certificates | 5 yellow certificates |
+| 6 stars | 1 yellow certificate | 10 yellow certificates | 15 yellow certificates | 10 yellow certificates |
+
+Unknown earlier acquisitions produce minimum and maximum certificate amounts. Once at least one earlier standard acquisition is recorded, the 1–4-star duplicate amount is determined; at least six earlier recorded acquisitions determine the higher 5–6-star amount. Full potential alone does not establish either standard-acquisition count. These are calculations from recognized results, not observations of certificate receipts. Ordinary tokens from results whose frozen baseline already shows full potential have a separately reported convertible value; that value is not added to direct rewards. Actual exchange amounts remain null without exchange observations.
+
+Potential changes compare consecutive same-account snapshots using source time, falling back to request-start time only when no valid source time exists. A change belongs to the period containing the later snapshot. A newly owned operator is reported separately from increases above initial potential. Conflicting same-time rosters, late older observations, decreasing ranks and missing ranks remain explicit gaps; item-only changes do not fabricate a new potential step.
+
+Observed potential changes do not establish which acquisition method caused them. The public-recruitment contribution is an estimate capped by both the observed increase and eligible recruitment results inside that snapshot interval. A slot filter narrows those result counts and estimates, while account-wide observed changes remain independent of slots. Results without a later comparable snapshot remain visible without inventing an increase. Queries stream history, return at most the latest 50 result details and bound per-operator collections to 2000; truncation is explicit.
+
+## 7. Verification
+
+[Refresh-reader tests](../../arknights_mower/tests/recruitment_refresh_reader_tests.py) run the local OCR models against three supplied October 31, 2026 screenshots: the recruitment main page, the office and the office with resident details open. They cover zero, full counters, partial readings and cancellation. [Refresh-navigation tests](../../arknights_mower/tests/recruitment_refresh_navigation_tests.py) exercise the production screenshot-to-database path and the order of staffing, resident readback and observation, with extra input and external I/O forbidden. [Refresh-statistics tests](../../arknights_mower/tests/recruitment_refresh_tests.py) cover confirmed consumption, recovery, full-capacity estimates, date clipping, account changes, clock rollback, missing timers and changed recovery rates. [Refresh-view tests](../../ui/src/recruitment/OfficeRefresh.test.js) cover current values, independently dated office progress, shared-slot history and countdown expiry without incrementing the observed counter. These checks use isolated storage and local screenshots.
 
 [Support robot tests](../../arknights_mower/tests/recruit_robot_tests.py) cover the default-off switch, saved configuration, both support robot preservation modes, valid and invalid cached potential, unavailable caches, mixed candidate pools, higher rarities and missing robot tags. Offline scene transitions verify tag selection, adjustment to 3 hours 50 minutes, starting below the permit threshold and refusing to start without a permit. Cache files use temporary directories; device input and notifications use substitutes.
 
@@ -54,3 +304,17 @@ When the solver starts collecting a finished recruitment or opens the tags for a
 [Progress log tests](../../arknights_mower/tests/recruit_log_tests.py) exercise the solver entry points offline to separate INFO outcomes from DEBUG data, verify both start-confirmation paths and repeated observations, retain manual selection and permit-threshold behavior, and preserve return values and notification inputs.
 
 [Result tests](../../arknights_mower/tests/recruit_result_tests.py) replay the profession, name and token regions from the October 2, 2026 incident screenshots through the production matcher and result handler. They cover the unreadable animation frame, successful recognition of Lava on the second, fourth or fifth attempt, integer-slot deduplication, failure propagation, cancellation during a wait, exactly five failed result attempts with four one-second waits, and unchanged shared retry behavior for other recognition failures. Device input, waits and notification delivery use offline substitutes; no live game timing is verified.
+
+[Recording tests](../../arknights_mower/tests/recruitment_record_tests.py) exercise the raw storage and recording state in an isolated database. [Collection tests](../../arknights_mower/tests/recruitment_collection_tests.py) exercise the native solver's recording calls with device interaction replaced. [Route tests](../../arknights_mower/tests/recruitment_route_tests.py) cover the token boundary, query validation and bounded raw-event response. These are focused offline checks; they do not establish coverage of manual game operations or recognition accuracy on unseen frames.
+
+The recording and route tests also cover the four-slot overview, unknown initial state, old/new recruitment isolation, recovered associations, observation timestamps, the latest-50-event bound, backward pagination and credentialed GET/HEAD access. [Loader tests](../../ui/src/recruitment/overview.test.js) cover stale responses, unmounting, failures and bounded normalization. [Page tests](../../ui/src/pages/RecruitmentStats.test.js) cover the four views, view selection, pending counts, manual submission and cancellation, statistics range and slot requests, failed refreshes and the empty and error states. [Slot-board tests](../../ui/src/recruitment/RecruitSlotBoard.test.js) cover state wording, countdown boundaries, unknown slots and pending markers; [manual-panel tests](../../ui/src/recruitment/RecruitManualPanel.test.js) cover tag selection limits, combination matching, recommended defaults, submission and compact waiting states; [overview tests](../../ui/src/recruitment/RecruitOverview.test.js) cover the recent-haul and totals presentation when present.
+
+[Manual-selection tests](../../arknights_mower/tests/recruitment_manual_tests.py) cover pending storage, active deduplication, one active choice per slot with replacement of an earlier tag group, account-binding isolation, selection validation, idempotent submission, cancellation, status transitions and conflict mapping. [Manual-selection solver tests](../../arknights_mower/tests/recruitment_manual_solver_tests.py) exercise the production solver path with device input replaced: a matching tag set prepares and starts the stored selection, exact and subset guarantee matching apply the stored selection, a changed tag group or occupied slot becomes stale, cancellation or selection changes during the run cannot start the earlier selection, a missing permit keeps the row queued, a three-star manual choice is not refreshed, failures to save or read pending state leave the original workflow unchanged, and the rare-tag notification is sent once per active pending group. The extended [route tests](../../arknights_mower/tests/recruitment_route_tests.py) cover the manual endpoints' token boundary, request validation, 404 and 409 mapping, scheduling without duplicate tasks, and backward event pagination. These are offline checks; they do not establish recognition accuracy on unseen frames or behavior against a live game.
+
+[Statistics tests](../../arknights_mower/tests/recruitment_statistics_tests.py) cover group deduplication before time filtering, slot-specific denominators, conditional tag-pair rates, ordinal intervals, saved calculation snapshots, cross-period result associations and tag-drop denominators, incomplete refresh comparisons, null rates and totals beyond the chart's 90-day limit. They also exercise slot-usage estimates, interval clipping, early collection, locked slots, recovered running observations, account changes and clock rollback. [Slot-usage view tests](../../ui/src/recruitment/SlotUsage.test.js) verify duration and percentage display, including the empty state. They also verify the exclusive UTC+8 midnight boundary with 2026 dates. The route tests verify token rejection before parsing or reads, permitted GET/HEAD access and aggregation beyond the latest-50-event window. [Statistics-loader tests](../../ui/src/recruitment/statistics.test.js) cover the independent query range, request replacement and failed reads. [Results tests](../../ui/src/recruitment/RecruitResults.test.js) cover the star filter, result totals and empty states; [star-spectrum tests](../../ui/src/recruitment/StarSpectrum.test.js) and [operator-wall tests](../../ui/src/recruitment/OperatorWall.test.js) cover their local interactions with offline fixtures. [Insights tests](../../ui/src/recruitment/RecruitInsights.test.js), [tag-field tests](../../ui/src/recruitment/TagField.test.js) and [daily-pulse tests](../../ui/src/recruitment/DailyPulse.test.js) cover the selected-tag detail, zero-sample tags, pairs, refresh results and the bounded daily series. [Record tests](../../ui/src/recruitment/RecruitRecords.test.js) and [event-loader tests](../../ui/src/recruitment/events.test.js) cover filters, older-page appends and duplicate handling.
+
+[Current-potential tests](../../arknights_mower/tests/recruitment_potential_tests.py) cover zero-based potential conversion, invalid and missing fields, unknown ownership without a usable roster, cache replacement, snapshot timestamps, independence from historical filters, and the GET/HEAD token boundary before roster access. They do not establish an account association with recruitment events or infer historical certificate income.
+
+[Snapshot tests](../../arknights_mower/tests/recruitment_snapshot_tests.py) cover account and channel isolation, append-only observations, source deduplication, conflict handling, paginated reads and explicit binding. [Account-route tests](../../arknights_mower/tests/recruitment_account_route_tests.py) exercise token rejection before reads or writes, masked account choices, explicit cache seeding, stable repeated selection and cancellation without history deletion. [Reward tests](../../arknights_mower/tests/recruitment_rewards_tests.py) cover acquisition-count bounds, cross-period and cross-slot evidence, frozen baselines, token value separated from exchange receipts, snapshot conflicts and potential estimates. The frontend's [account-loader tests](../../ui/src/recruitment/account.test.js) cover deliberate account selection and failed writes; the results view tests cover unknown values and the distinction between observed changes, estimates and exchange value.
+
+[Warehouse-count tests](../../arknights_mower/tests/recruitment_inventory_tests.py) cover the limited inventory read, unknown quantities and timestamps, true zero, independent filters and the statistics route's token boundary. The results view tests cover those account and inventory distinctions and the separation from recruitment income.

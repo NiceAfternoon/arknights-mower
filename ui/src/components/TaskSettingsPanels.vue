@@ -637,7 +637,7 @@ const idleOptions = computed(() => [
       </div>
     </section>
 
-    <section data-task-editor="recruit">
+    <section id="task-recruit" data-task-editor="recruit">
       <div class="settings-card-grid">
         <Recruit />
       </div>

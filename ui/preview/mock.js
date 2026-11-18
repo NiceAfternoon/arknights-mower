@@ -4,6 +4,16 @@ import { items as materialCatalog } from '../../arknights_mower/data/skill_data.
 import workshopFormula from '../../arknights_mower/data/workshop_formula.json'
 import screenshot from './screenshot.svg?raw'
 import { DEFAULT_SKLAND_PREFERENCES } from '../src/stores/sklandPreferences.js'
+import {
+  createRecruitmentPreview,
+  createRecruitmentStatisticsPreview,
+  createRecruitmentAccountPreview,
+  createUnboundRecruitmentRewardsPreview,
+  createRecruitmentManualPreview,
+  createRecruitmentEventsPreview,
+  previewRecruitmentOptions
+} from './recruitment.js'
+import { emptyStatistics } from '../src/recruitment/statistics'
 import { DEFAULT_BASELINE_CONFIG, DEFAULT_VIEW_PREFS } from '../src/utils/depot_inventory.js'
 import { ORDER_PRICES, ORDER_TYPES } from '../src/utils/baseReport.js'
 import { isValidRunningLogLayout } from '../src/utils/logLayoutConfig.js'
@@ -93,6 +103,9 @@ export function createPreviewConfiguration(config, theme = 'light') {
       ...clone(config.custom_smtp_server || {})
     },
     ai_type: config.ai_type || 'deepseek',
+    recruit_gap:
+      Number.isFinite(config.recruit_gap) && config.recruit_gap >= 0 ? config.recruit_gap : 9,
+    recruit_auto_5: [1, 2].includes(config.recruit_auto_5) ? config.recruit_auto_5 : 1,
     runtime_platform: 'windows',
     web_access_editable: true,
     adb: '127.0.0.1:16384',
@@ -667,7 +680,7 @@ function createPreviewLogs() {
   return logs
 }
 
-export function createPreviewData(config) {
+export function createPreviewData(config, options = {}) {
   const date = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
   const logs = createPreviewLogs()
   const tasks = [
@@ -747,6 +760,15 @@ export function createPreviewData(config) {
     status: 'running',
     baseReport: previewBaseReport(date),
     skland: previewSklandHistory(date),
+    recruitment: createRecruitmentPreview(undefined, options),
+    recruitmentAccount: createRecruitmentAccountPreview(),
+    // 公招手动处理与事件分页：页面开关见 previewRecruitmentOptions。
+    recruitmentOptions: {
+      manual: options.manual !== false,
+      manualQueued: options.manualQueued === true,
+      empty: options.empty === true
+    },
+    recruitmentManual: createRecruitmentManualPreview(undefined, options),
     incomeSettings: {
       base_algorithm: 2,
       base_algorithm_saved: true,
@@ -1051,6 +1073,90 @@ export function createPreviewAdapter(data, requests = []) {
         config
       }
     }
+    if (path === '/recruitment/account' && ['POST', 'DELETE'].includes(method)) {
+      if (method === 'POST') {
+        const selected = data.recruitmentAccount.accounts.find(
+          (item) => item.account_key === body?.account_key
+        )
+        if (!selected) fail(config, '请选择公招使用的森空岛账号')
+        data.recruitmentAccount.binding = { ...selected, bound_at: Date.now() / 1000 }
+      } else data.recruitmentAccount.binding = null
+      return {
+        status: 200,
+        statusText: 'OK',
+        data: clone(data.recruitmentAccount),
+        headers: { 'cache-control': 'no-store' },
+        config
+      }
+    }
+    // 公招手动处理：与后端 /recruitment/manual 的校验和状态流转保持一致。
+    function activeManualItems() {
+      return data.recruitmentManual.items.filter(
+        (item) => item.status === 'awaiting_choice' || item.status === 'queued'
+      )
+    }
+    function manualItemId(value) {
+      if (!Number.isInteger(value) || value < 1) fail(config, '手动选择记录无效')
+      const item = activeManualItems().find((row) => row.id === value)
+      if (!item) fail(config, '找不到待处理的手动选择', 404)
+      return item
+    }
+    if (path === '/recruitment/manual' && method === 'POST') {
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        Object.keys(body).sort().join(',') !== 'id,tags'
+      ) {
+        fail(config, '请提供手动选择的 id 与 tags')
+      }
+      const tags = body.tags
+      if (
+        !Array.isArray(tags) ||
+        tags.length < 1 ||
+        tags.length > 3 ||
+        tags.some((tag) => typeof tag !== 'string' || !tag) ||
+        new Set(tags).size !== tags.length
+      ) {
+        fail(config, 'tag 选择无效')
+      }
+      const item = manualItemId(body.id)
+      if (tags.some((tag) => !item.tags.includes(tag))) {
+        fail(config, '所选 tag 不属于当前 tag 组')
+      }
+      const key = [...tags].sort().join('|')
+      const combination = item.combinations.find((row) => [...row.tags].sort().join('|') === key)
+      if (!combination) fail(config, '所选 tag 组合没有保底干员')
+      // 重复提交相同选择保持幂等，不更新时间。
+      const unchanged =
+        item.status === 'queued' && [...(item.selected_tags || [])].sort().join('|') === key
+      if (!unchanged) {
+        item.selected_tags = [...tags]
+        item.expected_star = combination.stars
+        item.duration_minutes = combination.stars === 1 ? 230 : 540
+        item.status = 'queued'
+        item.updated_at = Date.now() / 1000
+      }
+      return {
+        status: 200,
+        statusText: 'OK',
+        data: { item: clone(item), scheduled: true },
+        headers: { 'cache-control': 'no-store' },
+        config
+      }
+    }
+    if (method === 'DELETE' && /^\/recruitment\/manual\/\d+$/.test(path)) {
+      const item = manualItemId(Number(path.split('/').at(-1)))
+      item.status = 'cancelled'
+      item.updated_at = Date.now() / 1000
+      return {
+        status: 200,
+        statusText: 'OK',
+        data: { item: clone(item) },
+        headers: { 'cache-control': 'no-store' },
+        config
+      }
+    }
     const queueKind = requestUrl.searchParams.get('kind') || config.params?.kind
     if (
       path === '/maa-long-task-status' &&
@@ -1154,6 +1260,47 @@ export function createPreviewAdapter(data, requests = []) {
       },
       '/report/restore-trading-history': () => '离线示例：分析已有订单记录完成',
       '/report/recycling_settings': () => clone(data.incomeSettings),
+      '/recruitment/overview': () => {
+        const value = clone(data.recruitment)
+        if (value && !data.recruitmentAccount.binding) {
+          value.slots = [1, 2, 3, 4].map((slot) => ({
+            slot,
+            state: 'unknown',
+            observed_at: null,
+            tags: null
+          }))
+        }
+        return value
+      },
+      '/recruitment/account': () => clone(data.recruitmentAccount),
+      // 只返回 active 行，与后端 GET /recruitment/manual 的过滤一致。
+      '/recruitment/manual': () => ({
+        generated_at: data.recruitmentManual.generated_at,
+        items: clone(activeManualItems())
+      }),
+      '/recruitment/events': () => {
+        try {
+          return createRecruitmentEventsPreview(
+            { ...Object.fromEntries(requestUrl.searchParams), ...config.params },
+            undefined,
+            data.recruitmentOptions
+          )
+        } catch (error) {
+          fail(config, error.message)
+        }
+      },
+      '/recruitment/statistics': () => {
+        const value = createRecruitmentStatisticsPreview(
+          { ...Object.fromEntries(requestUrl.searchParams), ...config.params },
+          undefined,
+          data.recruitmentOptions
+        )
+        if (!data.recruitmentOptions.empty && !data.recruitmentAccount.binding) {
+          value.rewards = createUnboundRecruitmentRewardsPreview()
+          value.office = emptyStatistics().office
+        }
+        return value
+      },
       // 离线示例仅提供默认预设，不读取 MAA 文件或建立连接。
       '/maa-conn-preset': () => ['General'],
       '/maa-event-shop': () => ({ shops: [] }),
@@ -1565,7 +1712,9 @@ export function previewWebSocket(logs, latency = 0) {
 
 // latency 让每个接口和日志连接都晚这么多毫秒才响应，用来查看启动各阶段的样子。
 export function installPreviewBackend(config, target = window, { latency = 0, idle = false } = {}) {
-  const data = createPreviewData(config)
+  // ?manual=0 关闭待处理示例，?empty=1 使用空示例；其余查询参数保持原样。
+  const options = previewRecruitmentOptions(target.location?.search || '')
+  const data = createPreviewData(config, options)
   // 未开始示例：已停止，没有日志、截图、任务列表和今日任务记录，用来查看未开始的运行日志页。
   if (idle) {
     data.status = 'stopped'

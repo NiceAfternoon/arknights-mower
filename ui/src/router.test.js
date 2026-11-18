@@ -28,7 +28,8 @@ describe('frontend navigation credentials', () => {
   it.each([
     ['/plan-editor', 'plan'],
     ['/settings', 'settings'],
-    ['/record/report', 'report']
+    ['/record/report', 'report'],
+    ['/record/recruitment', 'recruitment']
   ])('keeps the session token when navigating to %s', async (path, name) => {
     await router.push('/?token=session-token')
     await router.push(path)

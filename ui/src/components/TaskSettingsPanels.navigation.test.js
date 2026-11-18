@@ -647,6 +647,28 @@ describe('continuous settings directory and scroll selection', () => {
     expect(highlighted()).toHaveLength(0)
   })
 
+  it.each(['initial', 'updated'])(
+    'opens recruitment settings from an %s hash without saving configuration',
+    async (navigation) => {
+      const page = await mount(navigation === 'initial' ? '#task-recruit' : '')
+      const settings = JSON.stringify(page.config.$state)
+      const writes = [axios.post.mock.calls.length, axios.patch.mock.calls.length]
+      if (navigation === 'updated') {
+        page.route.hash = '#task-recruit'
+        await flush()
+      }
+      await flush()
+      expect(page.selected()).toBe('recruit')
+      expect(panels('recruit')[0].scrollIntoView).toHaveBeenCalledWith({
+        block: 'start',
+        behavior: 'instant'
+      })
+      expect(page.route.hash).toBe('#task-recruit')
+      expect(JSON.stringify(page.config.$state)).toBe(settings)
+      expect([axios.post.mock.calls.length, axios.patch.mock.calls.length]).toEqual(writes)
+    }
+  )
+
   it('follows actual scroll events without scrolling back or saving configuration', async () => {
     const page = await mount()
     place(panels('device')[0], 0, 500)
