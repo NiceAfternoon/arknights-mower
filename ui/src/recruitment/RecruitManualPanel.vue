@@ -1,9 +1,4 @@
 <script>
-/**
- * 纯函数：组合匹配。精确组合优先；否则取所选 tag 子集中保底最高、
- * 同级 tag 最少的组合。返回 { combo, fallback } 或 null；
- * 仅用于显示与预置，服务端仍会复核。
- */
 export function bestCombinationForTags(combinations, tags) {
   const list = Array.isArray(tags) ? tags.filter((tag) => typeof tag === 'string' && tag) : []
   const rows = Array.isArray(combinations) ? combinations : []
@@ -21,9 +16,6 @@ export function bestCombinationForTags(combinations, tags) {
   return usable.length ? { combo: usable[0], fallback: true } : null
 }
 
-/**
- * 纯函数：在最多 limit 个 tag 内切换选中状态，供组件与单元测试共用。
- */
 export function toggleTagSelection(current, tag, limit = 3) {
   const list = Array.isArray(current)
     ? current.filter((item) => typeof item === 'string' && item)
@@ -36,25 +28,12 @@ export function toggleTagSelection(current, tag, limit = 3) {
 </script>
 
 <script setup>
-/**
- * 稀有标签手动选择：五个标签可多选（最多 3 个），
- * 实时显示组合保底、候选干员与时长，提交后由 Mower 执行。
- * 待选择记录渲染完整工作台，等待执行的记录收成紧凑状态条。
- */
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { MANUAL_STATUS_LABELS } from './manual'
-import {
-  avatarUrl,
-  combinationCandidates,
-  comboKey,
-  durationText,
-  preferredCombination,
-  starColor
-} from './format'
-import { isRareTag, tagToneClass } from './tags'
+import { computed, nextTick, onBeforeUnmount, reactive, watch } from 'vue'
+import { combinationCandidates, comboKey, durationText, preferredCombination } from './format'
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
+  poolRoster: { type: Object, default: () => ({}) },
   saving: { type: Boolean, default: false },
   choosingId: { type: Number, default: null },
   error: { type: String, default: '' },
@@ -65,13 +44,14 @@ const emit = defineEmits(['choose', 'cancel'])
 const selections = reactive({})
 const skipConfirm = reactive({})
 const skipTimers = new Map()
-const failedAvatars = ref(new Set())
 const statusRefs = {}
 
 const feedbackText = computed(() =>
   typeof props.feedback?.text === 'string' ? props.feedback.text : ''
 )
-const feedbackTone = computed(() => (props.feedback?.tone === 'error' ? 'is-error' : 'is-info'))
+const feedbackTone = computed(() =>
+  (feedbackText.value ? props.feedback.tone === 'error' : Boolean(props.error)) ? 'is-error' : ''
+)
 
 const awaitItems = computed(() =>
   (props.items || []).filter((item) => isAwaiting(item) || isDelivering(item))
@@ -173,36 +153,24 @@ function comboDuration(combo) {
   return combo?.stars === 1 ? 230 : 540
 }
 
-/**
- * 保底语义：只有 9:00 的高资/资深被游戏承诺不划掉，才是「必得」；
- * 其余组合只是标签都生效时的下限，标签全部保留时，结果至少为此星级。
- * 支援机械/元素只对应 1 星，长时长必被划掉，按 3:50 处理。
- */
 function comboGuarantee(combo) {
   const tags = Array.isArray(combo?.tags) ? combo.tags : []
   const nineHours = comboDuration(combo) >= 540
   if (nineHours && tags.includes('高级资深干员')) {
     return {
-      label: '9 小时必得',
-      note: '招募时长设为 9 小时，高级资深干员标签会保留',
-      extra: '',
-      sure: true
+      label: '必得',
+      note: '高级资深干员标签会保留'
     }
   }
   if (nineHours && tags.includes('资深干员')) {
     return {
-      label: '9 小时必得',
-      note: '招募时长设为 9 小时，资深干员标签会保留',
-      extra: '',
-      sure: true
+      label: '必得',
+      note: '资深干员标签会保留'
     }
   }
-  const oneStar = combo?.stars === 1 || tags.includes('支援机械') || tags.includes('元素')
   return {
     label: '组合保底',
-    note: '标签全部保留时，结果至少为此星级',
-    extra: oneStar ? '选择 3 小时 50 分招募一星干员' : '',
-    sure: false
+    note: '标签全部保留时，结果至少为此星级'
   }
 }
 
@@ -213,15 +181,17 @@ function previewGuarantee(item) {
 function fallbackNote(item) {
   const combo = previewCombo(item)
   if (!combo || !previewIsFallback(item)) return ''
-  return '按所选标签中的 ' + (combo.tags || []).join('、') + ' 组合计算保底'
+  return '保底星级按「' + (combo.tags || []).join('、') + '」计算'
 }
 
 function comboOptions(item) {
   const list = Array.isArray(item?.combinations) ? item.combinations : []
   if (!list.length) return []
   const compare = (left, right) =>
-    (right.stars || 0) - (left.stars || 0) || (left.tags?.length || 0) - (right.tags?.length || 0)
-  const top = [...list].sort(compare).slice(0, 5)
+    (right.stars || 0) - (left.stars || 0) ||
+    combinationCandidates(left, 99).length - combinationCandidates(right, 99).length ||
+    (left.tags?.length || 0) - (right.tags?.length || 0)
+  const top = [...list].sort(compare).slice(0, 6)
   const recommended = preferredCombination(item)
   if (recommended) {
     const key = comboKey(recommended.tags)
@@ -256,9 +226,17 @@ function comboCount(combo) {
   return combinationCandidates(combo, 99).length
 }
 
+function candidateRosterBadge(candidate) {
+  const entry = props.poolRoster?.[candidate?.char_id]
+  if (entry?.owned === false) return '未持有'
+  if (entry?.potential === 6) return '满潜'
+  if (Number.isInteger(entry?.potential)) return `${entry.potential}潜`
+  return ''
+}
+
 function previewCandidates(item) {
   const all = combinationCandidates(previewCombo(item), 99)
-  return { shown: all.slice(0, 8), extra: Math.max(0, all.length - 8) }
+  return { shown: all.slice(0, 12), extra: Math.max(0, all.length - 12) }
 }
 
 function candidateCount(item) {
@@ -267,7 +245,7 @@ function candidateCount(item) {
 }
 
 function canSubmit(item) {
-  if (!item || item.status !== 'awaiting_choice' || isSubmitting(item)) return false
+  if (!item || item.status !== 'awaiting_choice' || props.saving) return false
   const count = selectedCount(item)
   return count >= 1 && count <= 3 && Boolean(comboOf(item))
 }
@@ -282,8 +260,7 @@ function isDelivering(item) {
 
 function submit(item) {
   if (!canSubmit(item)) return
-  const tags = [...selectedOf(item)]
-  emit('choose', { id: item.id, tags })
+  emit('choose', { id: item.id, tags: [...selectedOf(item)] })
 }
 
 function executeNow(item) {
@@ -346,86 +323,68 @@ function focusStatus(id) {
   if (element && typeof element.focus === 'function') element.focus()
 }
 
-function statusLabel(item) {
-  return MANUAL_STATUS_LABELS[item?.status] || '待选择'
-}
-
 function chainTags(item) {
   if (Array.isArray(item?.selected_tags) && item.selected_tags.length) return item.selected_tags
   return selectedOf(item)
 }
 
 function compactState(item) {
-  return item?.status_detail === 'no_permit' ? '等待 Mower 执行 · 许可不足' : '等待 Mower 执行'
-}
-
-function initialOf(candidate) {
-  const name = typeof candidate?.name === 'string' ? candidate.name : ''
-  return name ? name.slice(0, 1).toUpperCase() : '?'
-}
-
-function avatarKey(candidate) {
-  return candidate?.char_id || candidate?.name || ''
-}
-
-function avatarFailed(candidate) {
-  return failedAvatars.value.has(avatarKey(candidate))
-}
-
-function markAvatarFailed(candidate) {
-  const key = avatarKey(candidate)
-  if (!key || failedAvatars.value.has(key)) return
-  failedAvatars.value = new Set([...failedAvatars.value, key])
-}
-
-function candidateTitle(candidate) {
-  const stars = Number.isInteger(candidate?.stars) ? candidate.stars + '★' : '星级未记录'
-  return (candidate?.name || '未知干员') + ' · ' + stars
+  return item?.status_detail === 'no_permit' ? '招聘许可不足，等待执行' : '等待执行'
 }
 
 function slotLabel(item) {
-  return item?.slot + ' 号公招位'
+  return `${item?.slot} 号公招位`
 }
 
 function tagsLabel(item) {
-  return slotLabel(item) + '，选择标签，最多 3 个'
+  return `${slotLabel(item)}，选择标签，最多 3 个`
 }
+
+defineExpose({
+  selections,
+  skipConfirm,
+  selectedOf,
+  toggleTag,
+  selectCombo,
+  useRecommended,
+  submit,
+  executeNow,
+  cancel,
+  requestSkip
+})
 </script>
 
 <template>
-  <div v-if="items.length" id="recruit-manual-pending" class="manual">
-    <template v-for="(item, index) in awaitItems" :key="item.id">
-      <section v-if="isAwaiting(item)" class="manual__panel rc-panel">
+  <div v-if="items.length || showTrailingFeedback" id="recruit-manual-pending" class="manual">
+    <section
+      v-for="(item, index) in awaitItems"
+      :id="`recruit-manual-slot-${item.slot}`"
+      :key="item.id"
+      class="manual__desk rc-panel"
+    >
+      <template v-if="isAwaiting(item)">
         <header class="manual__head">
           <h2 class="manual__title">选择公招标签</h2>
-          <span class="manual__slot">{{ slotLabel(item) }} · {{ statusLabel(item) }}</span>
+          <span class="manual__meta">{{ slotLabel(item) }} · 待选择</span>
         </header>
 
         <div class="manual__grid">
-          <div class="manual__choose">
+          <div class="manual__selection">
             <div class="manual__tags" role="group" :aria-label="tagsLabel(item)">
               <button
                 v-for="tag in item.tags"
                 :key="tag"
                 type="button"
-                class="rc-tag manual__tag"
-                :class="[
-                  tagToneClass(tag),
-                  {
-                    'is-selected': isSelected(item, tag),
-                    'rc-tag--rare': isRareTag(tag)
-                  }
-                ]"
+                class="manual__tag"
                 :aria-pressed="isSelected(item, tag)"
                 :disabled="isTagDisabled(item, tag)"
                 @click="toggleTag(item, tag)"
               >
-                <span v-if="isRareTag(tag)" class="manual__tag-glyph" aria-hidden="true">✦</span>
                 {{ tag }}
               </button>
             </div>
-            <div class="manual__choose-tools">
-              <span>已选标签 {{ selectedCount(item) }}/3</span>
+            <div class="manual__tools">
+              已选标签 {{ selectedCount(item) }}/3
               <button
                 v-if="
                   preferredCombination(item) && !isCurrentCombo(item, preferredCombination(item))
@@ -438,720 +397,332 @@ function tagsLabel(item) {
               </button>
             </div>
 
-            <details v-if="comboOptions(item).length" class="manual__combinations">
-              <summary>可选组合</summary>
-              <ol class="manual__combos" :aria-label="slotLabel(item) + ' 组合候选'">
+            <details v-if="comboOptions(item).length" class="manual__detail">
+              <summary>查看可选组合</summary>
+              <ul class="manual__combos" :aria-label="slotLabel(item) + ' 可选组合'">
                 <li v-for="combo in comboOptions(item)" :key="comboKey(combo.tags)">
                   <button
                     type="button"
                     class="manual__combo"
-                    :class="{ 'is-selected': isCurrentCombo(item, combo) }"
                     :aria-pressed="isCurrentCombo(item, combo)"
-                    :disabled="isSubmitting(item)"
                     @click="selectCombo(item, combo)"
                   >
-                    <span class="manual__combo-label"
-                      >{{ combo.tags.join('、')
+                    <span
+                      >{{ combo.tags.join(' + ')
                       }}<small v-if="isRecommendedCombo(item, combo)">推荐</small></span
                     >
-                    <span class="manual__combo-facts">
-                      <strong>{{ combo.stars }}★</strong>
-                      {{ comboGuarantee(combo).label }} · {{ comboCount(combo) }} 位
-                    </span>
+                    <span class="manual__meta"
+                      >{{ combo.stars }}★ · {{ comboCount(combo) }} 位</span
+                    >
                   </button>
                 </li>
-              </ol>
+              </ul>
             </details>
           </div>
 
-          <aside class="manual__preview">
+          <div class="manual__preview">
             <template v-if="previewCombo(item)">
-              <div class="manual__result">
-                <h3 class="manual__guarantee-label">
-                  {{ previewIsRecommended(item) ? '推荐组合' : '当前选择' }}
-                </h3>
-                <p class="manual__guarantee">
-                  <span class="rc-num">{{ previewCombo(item).stars }}★</span>
-                  {{ previewGuarantee(item).label }} · 候选 {{ candidateCount(item) }} 位
-                </p>
-                <p class="manual__guarantee-note">{{ previewGuarantee(item).note }}</p>
-                <p v-if="previewGuarantee(item).extra" class="manual__guarantee-note">
-                  {{ previewGuarantee(item).extra }}
-                </p>
-                <p v-if="fallbackNote(item)" class="manual__guarantee-note is-fallback">
-                  {{ fallbackNote(item) }}
-                </p>
-              </div>
-
-              <ul
-                class="manual__candidates"
-                :aria-label="'候选干员 ' + candidateCount(item) + ' 位'"
-              >
-                <li
-                  v-for="candidate in previewCandidates(item).shown"
-                  :key="avatarKey(candidate)"
-                  class="manual__candidate"
-                  :title="candidateTitle(candidate)"
-                >
-                  <span
-                    class="rc-avatar manual__avatar"
-                    :style="{ '--rc-star-tone': starColor(candidate.stars) }"
-                  >
-                    <img
-                      v-if="!avatarFailed(candidate)"
-                      :src="avatarUrl(candidate.name)"
-                      :alt="candidate.name"
-                      loading="lazy"
-                      @error="markAvatarFailed(candidate)"
-                    />
-                    <span v-else class="rc-avatar__fallback">{{ initialOf(candidate) }}</span>
-                  </span>
-                </li>
-                <li
-                  v-if="previewCandidates(item).extra > 0"
-                  class="manual__candidate manual__candidate--more rc-mono"
-                >
-                  +{{ previewCandidates(item).extra }}
-                </li>
-              </ul>
-
-              <p
-                v-if="!previewGuarantee(item).sure && !previewGuarantee(item).extra"
-                class="manual__guarantee-note"
-              >
-                招募时长 {{ durationText(comboDuration(previewCombo(item))) }}
+              <p class="manual__guarantee">
+                <span v-if="previewIsRecommended(item)">推荐组合</span>
+                <strong>{{ previewCombo(item).stars }}★ {{ previewGuarantee(item).label }}</strong>
+                <span>招募时长 {{ durationText(comboDuration(previewCombo(item))) }}</span>
               </p>
+              <p>{{ previewGuarantee(item).note }}</p>
+              <p v-if="fallbackNote(item)">{{ fallbackNote(item) }}</p>
+              <details v-if="candidateCount(item)" class="manual__detail">
+                <summary>保底星级候选干员（{{ candidateCount(item) }} 位）</summary>
+                <ul
+                  class="manual__candidates"
+                  :aria-label="'候选干员 ' + candidateCount(item) + ' 位'"
+                >
+                  <li
+                    v-for="candidate in previewCandidates(item).shown"
+                    :key="candidate.char_id || candidate.name"
+                  >
+                    {{ candidate.name
+                    }}<small v-if="candidateRosterBadge(candidate)">{{
+                      candidateRosterBadge(candidate)
+                    }}</small>
+                  </li>
+                  <li v-if="previewCandidates(item).extra">
+                    另有 {{ previewCandidates(item).extra }} 位
+                  </li>
+                </ul>
+              </details>
             </template>
-            <template v-else>
-              <p class="manual__preview-empty">请选择可计算保底星级的标签组合。</p>
-            </template>
-          </aside>
+            <p v-else>请选择可计算保底星级的标签组合。</p>
+          </div>
         </div>
-
         <footer class="manual__actions">
           <button
             type="button"
-            class="rc-btn rc-btn--primary rc-btn--lg manual__submit"
+            class="rc-btn rc-btn--primary"
             :disabled="!canSubmit(item)"
-            :aria-busy="isSubmitting(item)"
             @click="submit(item)"
           >
-            {{ isSubmitting(item) ? '提交中' : '交给 Mower 执行' }}
+            交给 Mower 执行
           </button>
           <button
             type="button"
-            class="rc-btn rc-btn--ghost manual__skip"
-            :class="{ 'is-confirm': skipConfirm[item.id] }"
-            :disabled="isSubmitting(item)"
-            :aria-label="skipLabel(item)"
-            @click="skipConfirm[item.id] ? cancel(item) : requestSkip(item)"
+            class="rc-btn rc-btn--ghost"
+            :class="{ 'rc-btn--danger': skipConfirm[item.id] }"
+            :disabled="saving"
+            @click="requestSkip(item)"
           >
             {{ skipLabel(item) }}
           </button>
-          <span v-if="index === 0" class="rc-mono manual__feedback" :class="feedbackTone">
+          <span
+            v-if="index === 0 && (feedbackText || error)"
+            class="manual__feedback"
+            :class="feedbackTone"
+            role="status"
+          >
             {{ feedbackText || error }}
           </span>
         </footer>
-      </section>
+      </template>
+      <div
+        v-else
+        :ref="(element) => setStatusRef(item.id, element)"
+        class="manual__waiting"
+        tabindex="-1"
+        role="status"
+        aria-busy="true"
+      >
+        <strong>正在保存更改</strong>
+        <span>{{ slotLabel(item) }} · {{ chainTags(item).join(' + ') }}</span>
+      </div>
+    </section>
 
-      <section v-else class="manual__panel rc-panel">
-        <header class="manual__head">
-          <div class="manual__heading">
-            <h2 class="manual__title">等待 Mower 开始招募</h2>
-            <p class="manual__subtitle">正在前往 {{ slotLabel(item) }}</p>
-          </div>
-          <div class="manual__meta">
-            <span class="rc-pill rc-pill--gold">{{ statusLabel(item) }}</span>
-            <span class="rc-mono manual__slot">{{ slotLabel(item) }}</span>
-          </div>
-        </header>
-        <div
-          :ref="(element) => setStatusRef(item.id, element)"
-          class="manual__waiting"
-          tabindex="-1"
-          role="status"
-          aria-label="等待 Mower 开始招募，等待开招"
-        >
-          <div class="rc-stamp rc-stamp--gold manual__delivered">
-            <span class="rc-stamp__value">✓</span>
-            <span class="rc-stamp__label">已提交</span>
-          </div>
-          <ol class="manual__chain">
-            <li class="manual__chain-item">
-              <span class="manual__chain-label">已选标签</span>
-              <span class="manual__chain-tags">
-                <span
-                  v-for="tag in chainTags(item)"
-                  :key="tag"
-                  class="rc-tag rc-tag--sm"
-                  :class="tagToneClass(tag)"
-                  >{{ tag }}</span
-                >
-              </span>
-            </li>
-            <li class="manual__chain-item">Mower 已收到</li>
-            <li class="manual__chain-item">等待开招</li>
-          </ol>
-          <p v-if="index === 0 && feedbackText" class="rc-mono manual__wait-note">
-            {{ feedbackText }}
-          </p>
-        </div>
-      </section>
-    </template>
-
-    <div v-for="item in compactItems" :key="item.id" class="manual__compact">
-      <span class="rc-pill rc-pill--live manual__queued-status">等待执行</span>
-      <span class="rc-mono manual__compact-slot">{{ slotLabel(item) }}</span>
-      <span class="manual__compact-tags">
-        <span class="manual__compact-label">已选</span>
-        <span
-          v-for="tag in chainTags(item)"
-          :key="tag"
-          class="rc-tag rc-tag--sm manual__compact-tag"
-          :class="tagToneClass(tag)"
-          >{{ tag }}</span
-        >
-        <span class="rc-mono manual__compact-count">已选 {{ chainTags(item).length }} 个</span>
-      </span>
-      <span class="manual__compact-state">{{ compactState(item) }}</span>
-      <span class="manual__compact-actions">
+    <div
+      v-for="item in compactItems"
+      :id="`recruit-manual-slot-${item.slot}`"
+      :key="item.id"
+      class="manual__compact rc-panel"
+    >
+      <strong>{{ slotLabel(item) }}</strong>
+      <span>{{ chainTags(item).join(' + ') }}</span>
+      <span class="manual__meta">{{ compactState(item) }}</span>
+      <div class="manual__compact-actions">
         <button
           type="button"
-          class="rc-btn rc-btn--primary rc-btn--sm manual__execute"
-          :disabled="isSubmitting(item)"
+          class="rc-btn rc-btn--sm"
+          :disabled="saving"
           @click="executeNow(item)"
         >
           立即执行
         </button>
         <button
           type="button"
-          class="rc-btn rc-btn--ghost rc-btn--sm manual__compact-skip"
-          :class="{ 'is-confirm': skipConfirm[item.id] }"
-          :disabled="isSubmitting(item)"
-          :aria-label="skipLabel(item)"
-          @click="skipConfirm[item.id] ? cancel(item) : requestSkip(item)"
+          class="rc-btn rc-btn--sm rc-btn--ghost"
+          :class="{ 'rc-btn--danger': skipConfirm[item.id] }"
+          :disabled="saving"
+          @click="requestSkip(item)"
         >
           {{ skipLabel(item) }}
         </button>
-      </span>
+      </div>
     </div>
-
-    <p
-      v-if="showTrailingFeedback"
-      class="rc-mono manual__feedback-line"
-      :class="feedbackTone"
-      role="status"
-    >
+    <p v-if="showTrailingFeedback" class="manual__feedback" :class="feedbackTone" role="status">
       {{ feedbackText || error }}
     </p>
   </div>
 </template>
 
 <style scoped>
-.manual {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.manual__panel {
-  padding: 26px 28px 24px;
-}
-
-html[data-mower-theme='dark'] .manual__panel {
-  border-color: rgba(242, 239, 230, 0.22);
-}
-
-.manual__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 16px;
-  flex-wrap: wrap;
-}
-
-.manual__title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--rc-ink);
-}
-
-.manual__subtitle {
-  margin: 3px 0 0;
-  color: var(--rc-muted);
-  font-size: 13px;
-}
-
-.manual__meta {
-  display: flex;
-  align-items: center;
+.manual,
+.manual__selection,
+.manual__preview {
+  display: grid;
   gap: 10px;
 }
 
-.manual__slot {
+.manual__desk,
+.manual__compact {
+  min-width: 0;
+  padding: 18px 20px;
+  scroll-margin: 16px;
+}
+
+.manual__title,
+.manual__preview p,
+.manual__feedback {
+  margin: 0;
+}
+
+.manual__title {
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.manual__head,
+.manual__tools,
+.manual__tags,
+.manual__actions,
+.manual__guarantee,
+.manual__compact,
+.manual__compact-actions,
+.manual__waiting {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.manual__head {
+  justify-content: space-between;
+}
+
+.manual__tools,
+.manual__meta,
+.manual__preview,
+.manual__detail,
+.manual__waiting span {
   color: var(--rc-muted);
   font-size: 13px;
 }
 
 .manual__grid {
   display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   align-items: start;
-  grid-template-columns: minmax(0, 1.3fr) minmax(270px, 1fr);
-  gap: 24px;
-  margin-top: 18px;
+  gap: 16px 24px;
+  margin-top: 14px;
 }
 
-.manual__choose {
-  min-width: 0;
-}
-
-.manual__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-/* 标签按钮用不同底色区分普通、稀有和选中状态。 */
-.manual__tags .manual__tag {
-  min-height: 44px;
-  padding: 10px 15px 10px 13px;
-  border-color: var(--rc-line-soft);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--rc-paper) 86%, var(--rc-paper-2));
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
-.manual__tags .manual__tag:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--rc-ink-2) 40%, var(--rc-line));
-  background: var(--rc-paper);
-}
-
-.manual__tags .manual__tag.is-selected {
-  border-color: var(--rc-accent);
-  background: var(--rc-accent);
-  color: var(--rc-accent-contrast);
-}
-
-.manual__tags .manual__tag.rc-tag--rare:not(.is-selected) {
-  border-color: color-mix(in srgb, var(--rc-accent) 46%, var(--rc-line));
-  background: color-mix(in srgb, var(--rc-accent-block) 52%, var(--rc-paper));
-  color: var(--rc-accent-ink);
-}
-
-.manual__tags .manual__tag.rc-tag--rare.is-selected {
-  border-color: var(--rc-accent);
-  background: var(--rc-accent);
-  color: var(--rc-accent-contrast);
-}
-
-.manual__tags .manual__tag:disabled:not(.is-selected) {
-  opacity: 0.34;
-  filter: saturate(0.55);
-  cursor: not-allowed;
-}
-
-.manual__tag-glyph {
-  color: var(--rc-accent);
-  font-size: 12px;
-}
-
-.manual__tag.is-selected .manual__tag-glyph {
-  color: currentColor;
-}
-
-.manual__choose-tools {
-  display: flex;
-  align-items: baseline;
-  gap: 8px 14px;
-  flex-wrap: wrap;
-  margin-top: 9px;
-  color: var(--rc-muted);
-  font-size: 13px;
-}
-
-.manual__combinations {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rc-line-soft);
+.manual__tag {
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--rc-line);
+  border-radius: var(--rc-r-sm);
+  background: var(--rc-surface);
   color: var(--rc-ink-2);
-  font-size: 13px;
-}
-
-.manual__combinations summary {
-  width: fit-content;
-  padding: 3px 0;
-  font-weight: 600;
+  font: inherit;
   cursor: pointer;
 }
 
-.manual__combos {
-  margin: 8px 0 0;
+.manual__tag[aria-pressed='true'],
+.manual__combo[aria-pressed='true'] {
+  border-color: var(--rc-accent);
+  color: var(--rc-accent-ink);
+  background: var(--rc-accent-soft);
+}
+
+.manual__tag:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.manual__tag:focus-visible,
+.manual__detail summary:focus-visible,
+.manual__combo:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: 2px;
+}
+
+.manual__detail summary {
+  width: fit-content;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.manual__combos,
+.manual__candidates {
+  margin: 6px 0 0;
   padding: 0;
   list-style: none;
 }
 
-.manual__combos > li + li {
-  border-top: 1px solid var(--rc-line-soft);
+.manual__combos {
+  display: grid;
+  gap: 3px;
 }
 
 .manual__combo {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 2px 14px;
+  gap: 4px 8px;
   width: 100%;
-  min-height: 42px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--rc-r-xs);
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--rc-r-sm);
   background: transparent;
   color: var(--rc-ink-2);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
-.manual__combo:hover {
-  background: var(--rc-paper-2);
+.manual__combo:hover,
+.manual__tag:hover:not(:disabled) {
+  border-color: var(--rc-accent);
 }
 
-.manual__combo:focus-visible,
-.manual__combinations summary:focus-visible {
-  outline: 2px solid var(--rc-accent);
-  outline-offset: 2px;
+.manual__combo .manual__meta {
+  flex-shrink: 0;
 }
 
-.manual__combo.is-selected {
-  background: var(--rc-accent-block);
-  color: var(--rc-accent-ink);
-}
-
-.manual__combo:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.manual__combo-label small {
-  margin-inline-start: 6px;
-  color: var(--rc-faint);
-  white-space: nowrap;
-}
-
-.manual__combo-facts {
-  color: var(--rc-faint);
-}
-
-.manual__combo-facts strong {
-  color: var(--rc-ink);
+.manual small {
+  margin-left: 4px;
+  color: var(--rc-muted);
+  font-size: 12px;
 }
 
 .manual__preview {
-  display: grid;
-  gap: 12px;
-  padding: 16px;
-  border-radius: var(--rc-r-sm);
-  background: var(--rc-paper-2);
-}
-
-.manual__result {
-  display: grid;
+  align-content: start;
   gap: 4px;
+  padding-left: 18px;
+  border-left: 1px solid var(--rc-line);
 }
 
-.manual__guarantee-label {
-  margin: 0;
-  color: var(--rc-ink-2);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.manual__guarantee {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin: 0;
-  color: var(--rc-ink-2);
-  font-size: 13px;
-}
-
-.manual__guarantee .rc-num {
+.manual__guarantee strong {
   color: var(--rc-ink);
-  font-size: 26px;
-}
-
-.manual__guarantee-note,
-.manual__preview-empty {
-  margin: 0;
-  color: var(--rc-faint);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.manual__guarantee-note.is-fallback {
-  color: var(--rc-accent-ink);
+  font-size: 16px;
+  font-weight: 650;
 }
 
 .manual__candidates {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.manual__avatar {
-  width: 35px;
-  height: 35px;
-  border: 1px solid var(--rc-line);
-  font-size: 13px;
-}
-
-.manual__candidate--more {
-  align-self: center;
-  padding: 4px;
-  color: var(--rc-faint);
+  gap: 4px 12px;
+  color: var(--rc-ink-2);
 }
 
 .manual__actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--rc-line-soft);
-}
-
-.manual__skip {
-  color: var(--rc-muted);
-}
-
-.manual__skip.is-confirm {
-  border-color: color-mix(in srgb, var(--rc-red) 45%, var(--rc-line));
-  color: var(--rc-red);
-}
-
-.manual__feedback {
-  margin-left: auto;
-  color: var(--rc-faint);
-  font-size: 11px;
-  line-height: 1.5;
-  text-align: right;
-  max-width: 46%;
-}
-
-.manual__feedback.is-error,
-.manual__feedback-line.is-error {
-  color: var(--rc-red);
-}
-
-.manual__feedback:empty {
-  display: none;
-}
-
-.manual__waiting {
-  display: flex;
-  align-items: center;
-  gap: 22px;
-  flex-wrap: wrap;
-  margin-top: 18px;
-  padding: 20px 22px;
-  border: 1px solid var(--rc-line);
-  border-radius: var(--rc-r);
-  background: var(--rc-paper-2);
-  outline: none;
-}
-
-.manual__waiting:focus-visible {
-  outline: 2px solid var(--rc-accent);
-  outline-offset: 2px;
-}
-
-.manual__delivered {
-  min-width: 74px;
-  padding: 10px 14px;
-}
-
-.manual__delivered .rc-stamp__value {
-  font-size: 24px;
-}
-
-.manual__chain {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.manual__chain-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--rc-ink-2);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.manual__chain-item + .manual__chain-item::before {
-  content: '→';
-  margin-right: 4px;
-  color: var(--rc-faint);
-  font-weight: 400;
-}
-
-.manual__chain-label {
-  color: var(--rc-muted);
-  font-weight: 400;
-}
-
-.manual__chain-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.manual__wait-note {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--rc-accent-ink);
-}
-
-/* 等待执行：一条紧凑状态条，不再占用大面板。 */
-.manual__compact {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  min-height: 56px;
-  padding: 10px 16px;
-  border: 1px solid color-mix(in srgb, var(--rc-green) 26%, var(--rc-line));
-  border-radius: var(--rc-r);
-  background: color-mix(in srgb, var(--rc-paper) 88%, var(--rc-paper-2));
-}
-
-html[data-mower-theme='dark'] .manual__compact {
-  border-color: color-mix(in srgb, var(--rc-green) 30%, rgba(242, 239, 230, 0.18));
-}
-
-.manual__queued-status {
-  --rc-pill-tone: var(--gp-accent-ink);
-}
-
-.manual__compact-slot {
-  color: var(--rc-muted);
-  white-space: nowrap;
-}
-
-.manual__compact-tags {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.manual__compact-label {
-  color: var(--rc-faint);
-  font-size: 11px;
-}
-
-.manual__compact-count {
-  display: none;
-  color: var(--rc-muted);
-}
-
-.manual__compact-state {
-  color: var(--rc-ink-2);
-  font-size: 12px;
-  font-weight: 600;
+  margin-top: 16px;
 }
 
 .manual__compact-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   margin-left: auto;
 }
 
-.manual__compact-skip {
-  color: var(--rc-muted);
+.manual__feedback {
+  color: var(--rc-ink-2);
 }
 
-.manual__compact-skip.is-confirm {
-  border-color: color-mix(in srgb, var(--rc-red) 45%, var(--rc-line));
-  color: var(--rc-red);
-}
-
-.manual__feedback-line {
-  margin: 0;
-  padding: 0 4px;
-  color: var(--rc-faint);
+.manual__feedback.is-error {
+  color: var(--rc-red-ink);
 }
 
 @media (max-width: 900px) {
-  .manual__panel {
-    padding: 20px 18px;
-  }
-
   .manual__grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 20px;
+    grid-template-columns: 1fr;
   }
-
-  .manual__feedback {
-    max-width: 100%;
-    margin-left: 0;
-    text-align: left;
+  .manual__preview {
+    padding-left: 0;
+    border: 0;
   }
 }
 
-@media (max-width: 720px) {
-  .manual__title {
-    font-size: 21px;
-  }
-
-  .manual__tags .manual__tag {
-    padding: 10px 13px 10px 12px;
-    font-size: 14px;
-  }
-
-  .manual__submit {
-    flex: 1 0 auto;
-  }
-
+@media (max-width: 700px) {
+  .manual__desk,
   .manual__compact {
-    gap: 8px;
-    padding: 10px 12px;
-  }
-
-  .manual__compact-label,
-  .manual__compact-state,
-  .manual__compact-tag {
-    display: none;
-  }
-
-  .manual__compact-count {
-    display: inline;
+    padding: 14px;
   }
 
   .manual__compact-actions {
-    flex: 1 1 100%;
     margin-left: 0;
-    justify-content: flex-end;
-  }
-
-  .manual__waiting {
-    align-items: flex-start;
-    gap: 16px;
   }
 }
 </style>

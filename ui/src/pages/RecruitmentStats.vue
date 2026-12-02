@@ -1,34 +1,25 @@
 <script setup>
-/**
- * 公招统计页面壳：公招位总览、招募结果、标签统计与记录共用同一份数据编排。
- * 四个视图通过 ?view= 深链；总览与记录不跟随统计时间范围。
- */
 import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { storeToRefs } from 'pinia'
-import BarChartOutline from '@vicons/ionicons5/es/BarChartOutline'
-import GridOutline from '@vicons/ionicons5/es/GridOutline'
-import ListOutline from '@vicons/ionicons5/es/ListOutline'
-import PeopleOutline from '@vicons/ionicons5/es/PeopleOutline'
-import RefreshOutline from '@vicons/ionicons5/es/RefreshOutline'
 import WorkspaceViewNav from '@/components/WorkspaceViewNav.vue'
 import { useConfigStore } from '@/stores/config'
-import { useResolvedTheme } from '@/composables/theme'
 import { createRecruitmentOverview } from '@/recruitment/overview'
 import { createRecruitmentStatistics, statisticsParameters } from '@/recruitment/statistics'
 import { createRecruitmentAccount } from '@/recruitment/account'
 import { createRecruitmentManual } from '@/recruitment/manual'
-import RecruitHero from '@/recruitment/RecruitHero.vue'
+import RecruitCommandBar from '@/recruitment/RecruitCommandBar.vue'
 import RecruitOverview from '@/recruitment/RecruitOverview.vue'
 import RecruitResults from '@/recruitment/RecruitResults.vue'
 import RecruitInsights from '@/recruitment/RecruitInsights.vue'
+import RecruitCalculator from '@/recruitment/RecruitCalculator.vue'
 import RecruitRecords from '@/recruitment/RecruitRecords.vue'
 import '@/recruitment/recruit.css'
 
 const VIEWS = [
-  { key: 'overview', label: '总览', icon: GridOutline },
-  { key: 'results', label: '招募结果', icon: PeopleOutline },
-  { key: 'insights', label: '标签统计', icon: BarChartOutline },
-  { key: 'records', label: '记录', icon: ListOutline }
+  { key: 'overview', label: '总览' },
+  { key: 'results', label: '招募结果' },
+  { key: 'insights', label: '标签统计' },
+  { key: 'calculator', label: '公招计算' },
+  { key: 'records', label: '记录' }
 ]
 const DATA_VIEWS = new Set(['results', 'insights'])
 const RANGES = [
@@ -40,8 +31,6 @@ const RANGES = [
 
 const axios = inject('axios')
 const config = useConfigStore()
-const { theme: themePreference } = storeToRefs(config)
-const theme = useResolvedTheme(themePreference)
 
 const overviewState = createRecruitmentOverview(axios)
 const allStatsState = createRecruitmentStatistics(axios)
@@ -58,6 +47,7 @@ function initialView() {
 const view = ref(initialView())
 const range = ref('all')
 const slot = ref('all')
+const calculatorTags = ref([])
 const refreshing = ref(false)
 const manualFeedback = ref(null)
 let pollTimer = null
@@ -126,17 +116,28 @@ function selectView(key, { scroll = true } = {}) {
   if (scroll) scrollToTop()
 }
 
-function openPending() {
+function openCalculator(tags = []) {
+  if (Array.isArray(tags) && tags.length) {
+    calculatorTags.value = [...tags]
+  }
+  selectView('calculator')
+}
+
+function openPending(slotNumber) {
   if (view.value !== 'overview') selectView('overview', { scroll: false })
   nextTick(() => {
     if (typeof document === 'undefined') return
-    const disclosure = document.querySelector('#recruit-manual-workspace')
-    const panel = document.querySelector('#recruit-manual-pending')
-    if (!disclosure || !panel) return
-    disclosure.open = true
-    disclosure.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    const focusable = panel.querySelector('button:not(:disabled)')
-    if (focusable && typeof focusable.focus === 'function') focusable.focus({ preventScroll: true })
+    const item =
+      Number.isInteger(slotNumber) && document.getElementById('recruit-manual-slot-' + slotNumber)
+    const target = item || document.getElementById('recruit-manual-pending')
+    if (!target) return
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+    const focusable = target.querySelector('button:not(:disabled)')
+    if (focusable && typeof focusable.focus === 'function') {
+      focusable.focus({ preventScroll: true })
+    }
   })
 }
 
@@ -184,10 +185,6 @@ function selectSlot(value) {
   loadStatistics()
 }
 
-/**
- * Mower 正在运行时，提交后短暂轮询手动处理与公招位状态，
- * 让「已提交 → 已开始招募」在页面上同一次停留内闭环。
- */
 function pollManual(slotNumber, attempt = 0) {
   stopPolling()
   if (disposed || attempt >= 20) return
@@ -278,6 +275,7 @@ defineExpose({
   view,
   range,
   slot,
+  calculatorTags,
   overviewState,
   statsState,
   allStatsState,
@@ -300,6 +298,7 @@ defineExpose({
   selectView,
   selectRange,
   selectSlot,
+  openCalculator,
   applyManual,
   cancelManual,
   bindAccount,
@@ -310,21 +309,16 @@ defineExpose({
 <template>
   <div class="rc-page">
     <div class="rc-inner">
-      <RecruitHero
+      <RecruitCommandBar
         :overview="overview"
         :inventory="allStats.inventory"
         :office="allStats.office"
-        :inventory-loading="allStatsState.loading.value && !allStatsState.loaded.value"
-        :inventory-error="allStatsState.error.value"
         :settings="config"
         :read-at="overview.generated_at"
         :refreshing="refreshing"
         :pending-count="awaitingCount"
         :pending-known="manualState.loaded.value"
-        :pending-error="manualState.error.value"
         :queued-count="queuedCount"
-        :compact="view !== 'overview'"
-        :show-refresh="!dataViews"
         @refresh="refreshAll"
         @open-pending="openPending"
       />
@@ -349,8 +343,9 @@ defineExpose({
               {{ item.label }}
             </button>
           </div>
+
           <label class="page-toolbar__slot">
-            <span class="rc-mono">公招位</span>
+            <span>公招位</span>
             <select
               class="rc-select"
               :value="slot"
@@ -365,94 +360,90 @@ defineExpose({
               </option>
             </select>
           </label>
-          <span class="rc-mono page-toolbar__scope">{{ statsScope }}</span>
-          <button
-            type="button"
-            class="rc-link page-toolbar__refresh"
-            :disabled="statsState.loading.value"
-            @click="loadStatistics"
-          >
-            <n-icon :component="RefreshOutline" :size="13" />
-            {{ statsState.loading.value ? '读取中' : '刷新统计' }}
-          </button>
+
+          <span class="page-toolbar__scope" role="status">{{ statsScope }}</span>
         </div>
       </div>
 
       <div v-if="overviewState.error.value" class="rc-error-strip" role="alert">
-        {{ overviewState.error.value
-        }}<button type="button" class="rc-link" @click="refreshAll">重试</button>
+        {{ overviewState.error.value }}
+        <button type="button" class="rc-link page-toolbar__retry" @click="refreshAll">重试</button>
       </div>
       <div v-if="manualState.error.value" class="rc-error-strip" role="alert">
-        {{ manualState.error.value
-        }}<button type="button" class="rc-link" @click="manualState.load">重试</button>
+        {{ manualState.error.value }}
+        <button type="button" class="rc-link page-toolbar__retry" @click="manualState.load">
+          重试
+        </button>
       </div>
       <div
         v-if="view === 'overview' && allStatsState.error.value"
         class="rc-error-strip"
         role="alert"
       >
-        {{ allStatsState.error.value
-        }}<button type="button" class="rc-link" @click="refreshAll">重新读取统计</button>
+        {{ allStatsState.error.value }}
+        <button type="button" class="rc-link page-toolbar__retry" @click="refreshAll">
+          重新读取统计
+        </button>
       </div>
 
-      <template v-if="view === 'overview'">
-        <RecruitOverview
-          :overview="overview"
-          :stats="allStats"
-          :manual="manual"
-          :saving="manualState.saving.value"
-          :choosing-id="manualState.choosingId.value"
-          :manual-error="manualState.error.value"
-          :feedback="manualFeedback"
-          :read-at="overview.generated_at"
-          :refreshing="refreshing"
-          :stats-loading="allStatsState.loading.value"
-          :stats-error="allStatsState.error.value"
-          @choose-manual="applyManual"
-          @cancel-manual="cancelManual"
-          @refresh="refreshAll"
-          @switch-view="selectView"
-        />
-      </template>
-      <template v-else-if="view === 'results'">
-        <RecruitResults
-          :stats="stats"
-          :account="account"
-          :loading="statsLoading"
-          :error="statsError"
-          :account-loading="accountState.loading.value"
-          :account-error="accountState.error.value"
-          @bind-account="bindAccount"
-          @clear-account="clearAccount"
-          @refresh="loadStatistics"
-          @switch-view="selectView"
-        />
-      </template>
-      <template v-else-if="view === 'insights'">
-        <RecruitInsights
-          :stats="stats"
-          :loading="statsLoading"
-          :error="statsError"
-          :theme="theme"
-          :scope="statsScope"
-          @switch-view="selectView"
-        />
-      </template>
-      <template v-else>
-        <RecruitRecords
-          :overview="overview"
-          :stats="allStats"
-          :account="account"
-          :account-loading="accountState.loading.value"
-          :account-error="accountState.error.value"
-          :manual-items="manualItems"
-          :loading="overviewState.loading.value && !overviewState.loaded.value"
-          @bind-account="bindAccount"
-          @clear-account="clearAccount"
-          @switch-view="selectView"
-          @open-pending="openPending"
-        />
-      </template>
+      <RecruitOverview
+        v-if="view === 'overview'"
+        :overview="overview"
+        :stats="allStats"
+        :manual="manual"
+        :saving="manualState.saving.value"
+        :choosing-id="manualState.choosingId.value"
+        :manual-error="manualState.error.value"
+        :feedback="manualFeedback"
+        :stats-loading="allStatsState.loading.value"
+        :stats-error="allStatsState.error.value"
+        @choose-manual="applyManual"
+        @cancel-manual="cancelManual"
+        @switch-view="selectView"
+        @open-pending="openPending"
+        @open-calculator="openCalculator"
+      />
+      <RecruitResults
+        v-else-if="view === 'results'"
+        :stats="stats"
+        :account="account"
+        :loading="statsLoading"
+        :error="statsError"
+        :account-loading="accountState.loading.value"
+        :account-error="accountState.error.value"
+        @bind-account="bindAccount"
+        @clear-account="clearAccount"
+        @refresh="loadStatistics"
+        @switch-view="selectView"
+      />
+      <RecruitInsights
+        v-else-if="view === 'insights'"
+        :stats="stats"
+        :loading="statsLoading"
+        :error="statsError"
+        :scope="statsScope"
+        @switch-view="selectView"
+      />
+      <RecruitCalculator
+        v-else-if="view === 'calculator'"
+        :initial-tags="calculatorTags"
+        :slots="overview.slots"
+        :pool-roster="overview.base?.pool_roster || {}"
+      />
+      <RecruitRecords
+        v-else
+        :overview="overview"
+        :stats="allStats"
+        :account="account"
+        :account-loading="accountState.loading.value"
+        :account-error="accountState.error.value"
+        :manual-items="manualItems"
+        :loading="overviewState.loading.value && !overviewState.loaded.value"
+        @bind-account="bindAccount"
+        @clear-account="clearAccount"
+        @switch-view="selectView"
+        @open-pending="openPending"
+      />
     </div>
   </div>
 </template>
@@ -460,10 +451,8 @@ defineExpose({
 <style scoped>
 .page-toolbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -472,15 +461,37 @@ defineExpose({
   padding: 0;
 }
 
+.page-toolbar :deep(.workspace-view-nav__tabs) {
+  width: 100%;
+  padding: 0;
+  gap: 20px;
+  border-bottom: 1px solid var(--rc-line);
+  border-radius: 0;
+  background: transparent;
+}
+.page-toolbar :deep(.workspace-view-nav__tab) {
+  height: 39px;
+  padding: 0 2px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--rc-muted);
+  background: transparent;
+}
+.page-toolbar :deep(.workspace-view-nav__tab:hover) {
+  color: var(--rc-ink);
+}
+.page-toolbar :deep(.workspace-view-nav__tab.is-active) {
+  color: var(--rc-accent-ink);
+  border-bottom-color: var(--rc-accent);
+}
+.page-toolbar :deep(.workspace-view-nav__tab:focus-visible) {
+  outline-offset: -3px;
+}
 .page-toolbar__filters {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.page-toolbar__filters > :not(.page-toolbar__scope) {
-  flex-shrink: 0;
 }
 
 .page-toolbar__slot {
@@ -489,47 +500,37 @@ defineExpose({
   gap: 6px;
 }
 
-.page-toolbar__slot .rc-mono {
-  color: var(--rc-faint);
+.page-toolbar__slot > span,
+.page-toolbar__scope {
+  color: var(--rc-muted);
 }
 
 .page-toolbar__scope {
-  color: var(--rc-faint);
-  white-space: nowrap;
-}
-
-.page-toolbar__refresh {
+  margin-left: auto;
   font-size: 12px;
 }
 
-.rc-error-strip .rc-link {
+.page-toolbar__retry {
   margin-left: auto;
-  color: inherit;
 }
 
 @media (max-width: 900px) {
   .page-toolbar__filters {
     width: 100%;
   }
+
   .page-toolbar__scope {
     width: 100%;
-    order: 4;
   }
 }
 
 @media (max-width: 720px) {
-  .page-toolbar > :first-child {
-    width: 100%;
+  .page-toolbar :deep(.workspace-view-nav__tabs) {
+    gap: 2px;
   }
-}
-
-@media (max-width: 360px) {
   .page-toolbar :deep(.workspace-view-nav__tab) {
-    padding-inline: 7px;
-  }
-
-  .page-toolbar :deep(.workspace-view-nav__tab .n-icon) {
-    display: none;
+    flex: 1 0 auto;
+    padding-inline: 4px;
   }
 }
 </style>

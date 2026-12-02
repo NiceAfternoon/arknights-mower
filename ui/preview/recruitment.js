@@ -1,4 +1,5 @@
 import fixture from './recruitment-statistics.json'
+import { emptyBaseStaffing } from '../src/recruitment/baseStaffing'
 import { emptyOverview } from '../src/recruitment/overview'
 import { emptyStatistics } from '../src/recruitment/statistics'
 
@@ -87,9 +88,175 @@ export function previewRecruitmentOptions(search = '') {
   }
 }
 
+export function createRecruitmentBasePreview(now = Date.now() / 1000, options = {}) {
+  if (options.empty) {
+    return { ...emptyBaseStaffing(), generated_at: now }
+  }
+  const observedAt = now - 180
+  return {
+    generated_at: now,
+    source: 'live',
+    observed_at: observedAt,
+    progression_available: true,
+    office_level: 3,
+    dorm_levels: [5, 5, 5, 5],
+    office_plan: {
+      primaries: ['艾雅法拉'],
+      replacements: ['梓兰']
+    },
+    rooms: [
+      {
+        room: 'contact',
+        room_type: 'office',
+        label: '人力办公室',
+        level: 3,
+        operators: [
+          {
+            name: '梓兰',
+            mood: 20.8,
+            recorded_mood: 21.4,
+            mood_observed_at: observedAt,
+            mood_source: 'live',
+            depletion_rate: 0.55,
+            upper_limit: 24,
+            lower_limit: 0,
+            workaholic: false,
+            owned: true,
+            phase: 1,
+            level: 55
+          }
+        ]
+      },
+      {
+        room: 'central',
+        room_type: 'control',
+        label: '控制中枢',
+        level: 5,
+        operators: [
+          {
+            name: '八幡海铃',
+            mood: 22.4,
+            recorded_mood: 22.8,
+            mood_observed_at: observedAt,
+            mood_source: 'live',
+            depletion_rate: 0.7,
+            upper_limit: 24,
+            lower_limit: 0,
+            workaholic: false,
+            owned: true,
+            phase: 2,
+            level: 60
+          },
+          {
+            name: '玛恩纳',
+            mood: 19.2,
+            recorded_mood: 19.6,
+            mood_observed_at: observedAt,
+            mood_source: 'live',
+            depletion_rate: 0.5,
+            upper_limit: 24,
+            lower_limit: 0,
+            workaholic: false,
+            owned: true,
+            phase: 2,
+            level: 90
+          },
+          {
+            name: '阿米娅',
+            mood: 21.5,
+            recorded_mood: 22.0,
+            mood_observed_at: observedAt,
+            mood_source: 'live',
+            depletion_rate: 0.7,
+            upper_limit: 24,
+            lower_limit: 0,
+            workaholic: false,
+            owned: true,
+            phase: 2,
+            level: 80
+          },
+          {
+            name: '凯尔希',
+            mood: 21.0,
+            recorded_mood: 21.5,
+            mood_observed_at: observedAt,
+            mood_source: 'live',
+            depletion_rate: 0.7,
+            upper_limit: 24,
+            lower_limit: 0,
+            workaholic: false,
+            owned: true,
+            phase: 2,
+            level: 90
+          }
+        ]
+      },
+      {
+        room: 'dormitory_1',
+        room_type: 'dormitory',
+        label: '1 号宿舍',
+        level: 5,
+        operators: [
+          {
+            name: '艾雅法拉',
+            mood: 14.6,
+            recorded_mood: 13.8,
+            mood_observed_at: observedAt,
+            mood_source: 'live',
+            depletion_rate: null,
+            upper_limit: 24,
+            lower_limit: 0,
+            workaholic: false,
+            owned: true,
+            phase: 2,
+            level: 90
+          }
+        ]
+      }
+    ],
+    expedited_permit: {
+      name: '加急许可',
+      item_id: '7002',
+      count: 28,
+      observed_at: observedAt,
+      source: 'warehouse'
+    },
+    pool_roster: {
+      char_103_angel: { owned: true, potential: 6 },
+      char_172_svrash: { owned: true, potential: 3 },
+      char_311_mudrok: { owned: false, potential: null },
+      char_416_zumama: { owned: false, potential: null },
+      char_293_thorns: { owned: true, potential: 2 },
+      char_350_surtr: { owned: true, potential: 4 },
+      char_264_f12yin: { owned: false, potential: null },
+      char_017_huang: { owned: true, potential: 5 },
+      char_188_helage: { owned: false, potential: null },
+      char_263_skadi: { owned: true, potential: 1 },
+      char_144_red: { owned: true, potential: 6 },
+      char_102_texas: { owned: true, potential: 6 },
+      char_242_otter: { owned: true, potential: 4 },
+      char_158_milu: { owned: false, potential: null },
+      char_237_gravel: { owned: true, potential: 6 },
+      char_376_therex: { owned: true, potential: 4 },
+      char_4136_phonor: { owned: false, potential: null },
+      char_4188_confes: { owned: false, potential: null },
+      char_4227_gallus: { owned: false, potential: null }
+    }
+  }
+}
+
 export function createRecruitmentPreview(now = Date.now() / 1000, options = {}) {
-  if (options.empty) return { ...example(emptyOverview(), now), generated_at: now }
-  return example(fixture.overview, now)
+  if (options.empty) {
+    return {
+      ...example(emptyOverview(), now),
+      generated_at: now,
+      base: createRecruitmentBasePreview(now, options)
+    }
+  }
+  return {
+    ...example(fixture.overview, now),
+    base: createRecruitmentBasePreview(now, options)
+  }
 }
 
 export function createRecruitmentAccountPreview(now = Date.now() / 1000) {

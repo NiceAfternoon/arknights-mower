@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { emptyBaseStaffing, normalizeBaseStaffing } from './baseStaffing'
 
 export const slotStates = {
   unknown: { label: '未观察', tone: 'muted' },
@@ -25,7 +26,8 @@ export function emptyOverview() {
       last_result: null,
       link_status: null
     })),
-    recent_events: []
+    recent_events: [],
+    base: emptyBaseStaffing()
   }
 }
 
@@ -59,6 +61,7 @@ export function normalizeOverview(value) {
     }
   })
   result.recent_events = value.recent_events.slice(0, 50)
+  result.base = normalizeBaseStaffing(value.base)
   return result
 }
 

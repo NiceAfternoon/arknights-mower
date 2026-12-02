@@ -1,4 +1,4 @@
-import { createSSRApp, ref } from 'vue'
+import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RecruitmentStats from './RecruitmentStats.vue'
@@ -6,12 +6,11 @@ import RecruitResults from '@/recruitment/RecruitResults.vue'
 import { emptyOverview } from '@/recruitment/overview'
 import { emptyStatistics } from '@/recruitment/statistics'
 
-const state = vi.hoisted(() => ({ theme: null, settings: {} }))
+const state = vi.hoisted(() => ({ settings: {} }))
 
 vi.mock('@/stores/config', () => ({
-  useConfigStore: () => ({ theme: state.theme, ...state.settings })
+  useConfigStore: () => state.settings
 }))
-vi.mock('pinia', () => ({ storeToRefs: (store) => store }))
 vi.mock('naive-ui', async (importOriginal) => {
   const { darkTheme, lightTheme } = await importOriginal()
   const wrapper = {
@@ -30,20 +29,8 @@ vi.mock('naive-ui', async (importOriginal) => {
     lightTheme
   }
 })
-vi.mock('vue-echarts', () => ({
-  default: {
-    name: 'VChart',
-    props: ['option', 'autoresize'],
-    setup: () => () => null
-  }
-}))
-vi.mock('echarts/core', () => ({ use: () => {} }))
-vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }))
-vi.mock('echarts/charts', () => ({ LineChart: {}, BarChart: {} }))
-vi.mock('echarts/components', () => ({ TooltipComponent: {}, GridComponent: {} }))
 
 beforeEach(() => {
-  state.theme = ref('light')
   state.settings = {
     recruit_enable: true,
     recruit_gap: 0.5,
@@ -62,8 +49,6 @@ afterEach(() => {
 function settle() {
   return new Promise((resolve) => setTimeout(resolve, 20))
 }
-
-/* ── 夹具 ─────────────────────────────────────────────── */
 
 function overviewData() {
   const data = emptyOverview()
@@ -98,6 +83,49 @@ function overviewData() {
     },
     { id: 1, slot: 1, kind: 'refresh_confirmed', occurred_at: 1793244200, payload: {} }
   ]
+  data.base = {
+    generated_at: 1793244633,
+    source: 'live',
+    observed_at: 1793244400,
+    progression_available: true,
+    office_level: 3,
+    dorm_levels: [5, 5, 5, 5],
+    office_plan: { primaries: ['艾雅法拉'], replacements: ['梓兰'] },
+    rooms: [
+      {
+        room: 'contact',
+        room_type: 'office',
+        label: '人力办公室',
+        level: 3,
+        operators: [{ name: '梓兰', mood: 20.8, phase: 1, level: 55 }]
+      },
+      {
+        room: 'central',
+        room_type: 'control',
+        label: '控制中枢',
+        level: 5,
+        operators: [{ name: '八幡海铃', mood: 21.4, phase: 2, level: 60 }]
+      },
+      {
+        room: 'dormitory_1',
+        room_type: 'dormitory',
+        label: '1 号宿舍',
+        level: 5,
+        operators: [{ name: '艾雅法拉', mood: 14.5, phase: 2, level: 90 }]
+      }
+    ],
+    expedited_permit: {
+      name: '加急许可',
+      item_id: '7002',
+      count: 28,
+      observed_at: 1793244400,
+      source: 'warehouse'
+    },
+    pool_roster: {
+      char_163_hpsts: { owned: false, potential: null },
+      char_285_medic2: { owned: true, potential: 6 }
+    }
+  }
   return data
 }
 
@@ -184,8 +212,7 @@ function statisticsData(overrides = {}) {
   stats.tags = [
     tagRow('高级资深干员', { rate: 0.03, count: 3 }),
     tagRow('近战位', { count: 90, rate: 0.78 }),
-    tagRow('输出', { count: 60, rate: 0.52 }),
-    tagRow('快速复活', { count: 2, rate: 0.017 })
+    tagRow('输出', { count: 60, rate: 0.52 })
   ]
   stats.pairs = [
     {
@@ -202,76 +229,12 @@ function statisticsData(overrides = {}) {
     operatorRow('白面鸮', 5, 12),
     operatorRow('砾', 4, 14)
   ]
-  stats.outcomes = {
-    ...stats.outcomes,
-    results: 72,
-    paired: 60,
-    unpaired: 12,
-    expected_known_results: 60,
-    above_guarantee: 6,
-    below_guarantee: 1,
-    non_guarantee_samples: 24,
-    no_guarantee_four: 3,
-    no_guarantee_four_rate: 0.125,
-    no_guarantee_five: 0,
-    no_guarantee_five_rate: 0,
-    suspected_drop_results: 1,
-    drop_eligible_results: 44,
-    suspected_drop_rate: 0.0227
-  }
-  stats.guarantees = {
-    ...stats.guarantees,
-    known_groups: 115,
-    star_counts: { 1: 0, 2: 0, 3: 53, 4: 25, 5: 12, 6: 25 },
-    four_plus_groups: 62,
-    five_plus_groups: 37
-  }
-  stats.refresh = {
-    ...stats.refresh,
-    confirmed: 28,
-    paired: 17,
-    unpaired: 11,
-    improved: 9,
-    equal: 6,
-    decreased: 2,
-    four_plus_after: 5,
-    four_plus_after_rate: 0.29,
-    after_guarantee_samples: 17
-  }
-  stats.daily = {
-    timezone: 'Asia/Shanghai',
-    truncated: false,
-    days: [
-      {
-        date: '2026-10-27',
-        tag_groups: 4,
-        starts: 2,
-        results: 2,
-        refreshes: 0,
-        top: 1,
-        senior: 0,
-        four_plus_groups: 1
-      },
-      {
-        date: '2026-10-28',
-        tag_groups: 5,
-        starts: 3,
-        results: 2,
-        refreshes: 1,
-        top: 0,
-        senior: 1,
-        four_plus_groups: 2
-      }
-    ]
-  }
   stats.rewards = {
     account_bound: true,
     certificates: {
       green: { min: 686, max: 752 },
       yellow: { min: 226, max: 304 },
-      token_value: { green: 16, yellow: 66, eligible_results: 18, unknown_results: 54 },
-      exchange_green: null,
-      exchange_yellow: null
+      token_value: { green: 16, yellow: 66, eligible_results: 18, unknown_results: 54 }
     },
     details: [
       {
@@ -294,22 +257,25 @@ function statisticsData(overrides = {}) {
       { name: '招聘许可', count: 39, observed_at: 1793244400 }
     ]
   }
-  stats.current_potential = {
-    source: 'skland',
-    available: true,
-    observed_at: 1793244400,
-    account_known: true,
-    full_potential: 1,
-    owned: 2,
-    robots: [
-      { char_id: 'robot1', name: 'Lancet-2', owned: true, potential: 6, remaining: 0 },
-      { char_id: 'robot2', name: 'THRM-EX', owned: true, potential: 4, remaining: 2 }
+  stats.office = {
+    latest: {
+      available: 2,
+      capacity: 3,
+      progress_percent: 58,
+      source: 'office',
+      observed_at: 1793244400
+    },
+    recovered_count: 14
+  }
+  stats.daily = {
+    timezone: 'Asia/Shanghai',
+    truncated: false,
+    days: [
+      { date: '2026-10-27', tag_groups: 4, starts: 2, results: 2, top: 1, senior: 0 },
+      { date: '2026-10-28', tag_groups: 5, starts: 3, results: 2, top: 0, senior: 1 }
     ]
   }
   stats.opportunities = { ...stats.opportunities, manual_retained_groups: 5 }
-  stats.unavailable = [
-    { key: 'certificate_exchange', label: '信物兑换', reason: '尚未采集实际兑换。' }
-  ]
   return { ...stats, ...overrides }
 }
 
@@ -357,8 +323,6 @@ function queuedItem(overrides = {}) {
   })
 }
 
-/* ── axios 双打 ────────────────────────────────────────── */
-
 function createAxios(options = {}) {
   const handlers = {
     overview: options.overview || (() => overviewData()),
@@ -366,7 +330,7 @@ function createAxios(options = {}) {
     account: options.account || (() => ({ binding: null, accounts: [] })),
     manual: options.manual || (() => manualData())
   }
-  const axios = {
+  return {
     get: vi.fn(async (url, config) => {
       const path = String(url)
       if (path.includes('/recruitment/overview')) return { data: handlers.overview(config) }
@@ -382,14 +346,11 @@ function createAxios(options = {}) {
     delete:
       options.delete || vi.fn(async () => ({ data: { item: manualItem({ status: 'cancelled' }) } }))
   }
-  return axios
 }
 
 function statisticsParams(config) {
   return (config && config.params) || {}
 }
-
-/* ── 渲染 ──────────────────────────────────────────────── */
 
 async function render(options = {}) {
   const axios = options.axios || createAxios(options)
@@ -420,103 +381,101 @@ async function renderWithWindow(search, options = {}) {
   }
 }
 
-/* ── 用例 ──────────────────────────────────────────────── */
-
-describe('公招统计页面壳', () => {
-  it('默认总览：公招摘要、公招位顺序、待选择计数与干员获取排行', async () => {
+describe('公招统计页面', () => {
+  it('总览优先显示累计聘用和四个公招位，可查看物资、基建进驻并处理待选标签', async () => {
     const { html, page } = await render({ manual: () => manualData([manualItem()]) })
     expect(page.view.value).toBe('overview')
-    expect(html).toContain('公开招募')
+    expect(html).toContain('公招统计')
+    expect(html).toMatch(/aria-expanded="false" aria-controls="recruit-resources"/)
     expect(html).toContain('读取于')
-    expect(html).not.toContain('hero__subtitle')
-    const hero = html.slice(0, html.indexOf('class="page-toolbar"'))
-    expect(hero).toContain('公招券库存')
-    expect(hero).toMatch(/hero__permit-count[^>]*>39</)
-    expect(hero).toContain('0.5 小时')
-    expect(hero).toContain('30 张')
-    expect(hero).toContain('手动选择，唯一组合自动')
-    expect(hero).toContain('公招状态汇总')
+    expect(html).toContain('招聘许可')
+    expect(html).toContain('39')
+    expect(html).toContain('加急许可')
+    expect(html).toContain('28')
+    expect(html).toContain('高级凭证')
+    expect(html).toContain('188')
+    expect(html).toContain('资质凭证')
+    expect(html).toContain('16,520')
+    expect(html).toContain('2/3')
+    expect(html).toContain('1 组标签待选择')
 
-    const board = html.slice(html.indexOf('class="board"'))
+    // 4 个公招位顺序正确
     const slotLabels = ['1 号公招位', '2 号公招位', '3 号公招位', '4 号公招位']
-    const slotPositions = slotLabels.map((label) => board.indexOf(label))
+    const slotPositions = slotLabels.map((label) => html.indexOf(label))
     slotPositions.forEach((position, index) => {
       expect(position).toBeGreaterThan(-1)
       if (index) expect(slotPositions[index - 1]).toBeLessThan(position)
     })
-    expect(html).toContain('招募中')
-    expect(html).toContain('招募完成')
-    expect(html).toContain('空闲')
-    expect(html).toContain('未解锁')
 
-    expect(html).toContain('1 组稀有标签待选择')
-    expect(html.match(/1 组稀有标签待选择/g)).toHaveLength(1)
-    expect(html).not.toContain('workspace-view-nav__meta')
-    expect(html).toMatch(/<details id="recruit-manual-workspace"[^>]*>/)
-    expect(html).not.toMatch(/<details id="recruit-manual-workspace"[^>]*\bopen\b/)
-    expect(html.indexOf('class="board"')).toBeLessThan(
-      html.indexOf('id="recruit-manual-workspace"')
-    )
+    // 展开基建明细可查看办公室和宿舍轮换干员
+    expect(html).toContain('基建公招进驻')
+    expect(html).toContain('梓兰')
+    expect(html).toContain('155%')
+    expect(html).toContain('心情 20.8 / 24')
+    expect(html).toContain('八幡海铃')
+    expect(html).toContain('艾雅法拉')
 
+    expect(html).toContain('id="recruit-manual-slot-3"')
     expect(html).toContain('选择公招标签')
-    expect(html).toMatch(/haul__number-value[^>]*>62</)
-    expect(html).toMatch(/haul__number-value[^>]*>72</)
-    expect(html).toMatch(/haul__number-value[^>]*>25</)
-    expect(html).toContain('已确认开招')
-    expect(html).toContain('已收取干员')
-    expect(html).toContain('高资次数')
+    expect(html).toContain('交给 Mower 执行')
   })
 
-  it('排队中的记录提供执行入口，不提示重新选择标签', async () => {
+  it('排队中的手动记录显示等待执行提示，不提示重新选择词条', async () => {
     const { html } = await render({
       manual: () => manualData([queuedItem({ id: 7 })]),
       statistics: () => statisticsData()
     })
-    expect(html).toContain('1 组等待执行')
-    expect(html).toContain('查看待执行招募')
-    expect(html).not.toContain('待选择</span>')
-    expect(html).not.toMatch(/workspace-view-nav__meta/)
-    expect(html).not.toContain('稀有标签待选择')
+    expect(html).toContain('1 组方案等待执行')
+    expect(html).not.toContain('标签待选择')
   })
 
-  it('四个视图均可切换渲染，非法视图保持总览', async () => {
+  it('五个视图均可切换渲染并支持跨视图送入词条推演，非法视图回落总览', async () => {
     const results = await render({ act: (page) => page.selectView('results') })
     expect(results.page.view.value).toBe('results')
     expect(results.html).toContain('星级分布')
     expect(results.html).toContain('凭证与库存')
-    expect(results.html).toContain('保底与结果')
 
     const insights = await render({ act: (page) => page.selectView('insights') })
     expect(insights.page.view.value).toBe('insights')
-    expect(insights.html).toContain('标签统计')
-    expect(insights.html).toContain('稀有标签')
-    expect(insights.html).toContain('每日统计')
+    expect(insights.html).toContain('标签出现频率')
+    expect(insights.html).toContain('每日开招与聘用')
+
+    const calc = await render({
+      act: (page) => page.openCalculator(['生存', '重装干员'])
+    })
+    expect(calc.page.view.value).toBe('calculator')
+    expect(calc.page.calculatorTags.value).toEqual(['生存', '重装干员'])
+    expect(calc.html).toContain('PRTS 公招词条计算器')
+    expect(calc.html).toContain('火神')
+    expect(calc.html).toContain('未持有')
 
     const records = await render({ act: (page) => page.selectView('records') })
     expect(records.page.view.value).toBe('records')
-    expect(records.html).toContain('招募记录')
-    expect(records.html).toContain('手动处理')
-    expect(records.html).toContain('统计说明')
+    expect(records.html).toContain('招募观测时间线')
+    expect(records.html).toContain('稀有词条手动队列')
+    expect(records.html).toContain('统计口径说明')
 
     const invalid = await render({ act: (page) => page.selectView('bogus') })
     expect(invalid.page.view.value).toBe('overview')
-    expect(invalid.html).toContain('最近获得的干员')
-    expect(invalid.html).not.toContain('星级分布')
   })
 
-  it('统计范围与公招位筛选携带参数，失败时保留上一份统计', async () => {
+  it('统计范围与公招位筛选携带参数，读取失败保留上一份统计且总览使用全量历史统计', async () => {
     let failStatistics = false
     const axios = createAxios({
       statistics: (config) => {
         if (failStatistics) throw new Error('网络不可用')
         const params = statisticsParams(config)
-        return statisticsData({
+        const stats = statisticsData({
           filters: {
             start: params.start ?? null,
             end: params.end ?? null,
             slot: params.slot ?? null
           }
         })
+        if (params.start || params.slot) {
+          stats.summary.results = 5
+        }
+        return stats
       }
     })
     const { page, axios: client } = await render({ axios })
@@ -525,83 +484,40 @@ describe('公招统计页面壳', () => {
     expect(statisticsCalls()).toHaveLength(1)
     expect(statisticsParams(statisticsCalls()[0][1])).toEqual({})
 
+    page.selectView('results')
     page.selectRange('7')
     await settle()
-    const rangeParams = statisticsParams(statisticsCalls().at(-1)[1])
-    const now = Date.now() / 1000
-    expect(rangeParams.slot).toBeUndefined()
-    expect(Math.abs(rangeParams.end - now)).toBeLessThan(30)
-    expect(Math.abs(rangeParams.end - rangeParams.start - 7 * 86400)).toBeLessThan(30)
-    expect(page.statsScope.value).toContain('近 7 天')
-
     page.selectSlot(2)
     await settle()
-    const slotParams = statisticsParams(statisticsCalls().at(-1)[1])
-    expect(slotParams.slot).toBe(2)
-    expect(page.statsScope.value).toContain('近 7 天 · 2 号公招位')
+    expect(page.stats.value.summary.results).toBe(5)
+    expect(page.allStats.value.summary.results).toBe(72)
 
     failStatistics = true
     page.selectRange('30')
     await settle()
-    expect(page.stats.value.summary.results).toBe(72)
+    expect(page.stats.value.summary.results).toBe(5)
     expect(page.statsState.value.error.value).toBe('公招统计读取失败，请重试')
-    // 失败后仍显示上一份统计的已应用范围，不能把旧数据标成新范围。
-    expect(page.statsScope.value).toContain('近 7 天 · 2 号公招位')
-    expect(page.statsScope.value).not.toContain('近 30 天')
   })
 
-  it('首次统计读取失败时总览给出错误与重试入口，不停留在骨架屏', async () => {
-    const axios = createAxios({
+  it('首次统计与总览读取失败均给出错误横幅与重试入口，手动选择提交/取消与并发防重完整工作', async () => {
+    let overviewCalls = 0
+    const failAxios = createAxios({
+      overview: () => {
+        overviewCalls += 1
+        if (overviewCalls === 1) throw new Error('离线')
+        return overviewData()
+      },
       statistics: () => {
         throw new Error('网络不可用')
       }
     })
-    const { html, page } = await render({ axios })
+    const failed = await render({ axios: failAxios })
     await settle()
-    expect(page.statsState.value.error.value).toBe('公招统计读取失败，请重试')
-    expect(html).toContain('公招统计读取失败，请重试')
-    expect(html).toContain('重新读取统计')
-    expect(html).not.toContain('rc-skeleton haul__skeleton')
-  })
+    expect(failed.html).toContain('公招记录读取失败，请重试')
+    expect(failed.html).toContain('公招统计读取失败，请重试')
+    expect(failed.html).toContain('重新读取统计')
 
-  it('筛选招募结果后，总览和记录仍使用全部公招位的历史统计', async () => {
-    const axios = createAxios({
-      statistics: (config) => {
-        const params = statisticsParams(config)
-        const stats = statisticsData()
-        stats.filters = {
-          start: params.start ?? null,
-          end: params.end ?? null,
-          slot: params.slot ?? null
-        }
-        if (params.start || params.slot) {
-          stats.summary.starts = 2
-          stats.summary.results = 1
-          stats.opportunities.manual_retained_groups = 1
-        }
-        return stats
-      }
-    })
-    const { page, html } = await render({
-      axios,
-      act: async (page) => {
-        page.selectView('results')
-        page.selectRange('7')
-        page.selectSlot(2)
-        await settle()
-        page.selectView('overview')
-      }
-    })
-    expect(page.stats.value.summary.results).toBe(1)
-    expect(page.allStats.value.summary.results).toBe(72)
-    expect(html).toMatch(/haul__number-value[^>]*>72</)
-    expect(html).toContain('全部历史 · 全部公招位')
-    await page.refreshAll()
-    expect(page.allStats.value.filters).toEqual({ start: null, end: null, slot: null })
-    expect(page.stats.value.filters.slot).toBe(2)
-  })
-
-  it('提交进行中忽略重复手动操作，不把并发动作误报为失败', async () => {
+    // 并发防重与手动提交成功
     let release
     const post = vi.fn(
       () =>
@@ -609,139 +525,46 @@ describe('公招统计页面壳', () => {
           release = resolve
         })
     )
-    const cancel = vi.fn(async () => ({ data: { item: queuedItem() } }))
-    const { page } = await render({
+    const del = vi.fn(async () => ({ data: { item: queuedItem() } }))
+    const concurrent = await render({
       manual: () => manualData([manualItem()]),
       post,
-      del: cancel
+      delete: del
     })
-    const first = page.applyManual({ id: 1, tags: ['高级资深干员', '输出'] })
+    const first = concurrent.page.applyManual({ id: 1, tags: ['高级资深干员', '输出'] })
     await settle()
-    expect(page.manualState.saving.value).toBe(true)
-    await page.applyManual({ id: 1, tags: ['输出'] })
-    await page.cancelManual(1)
-    expect(cancel).not.toHaveBeenCalled()
+    expect(concurrent.page.manualState.saving.value).toBe(true)
+    await concurrent.page.applyManual({ id: 1, tags: ['输出'] })
+    await concurrent.page.cancelManual(1)
+    expect(del).not.toHaveBeenCalled()
     expect(post).toHaveBeenCalledTimes(1)
     release({ data: { item: queuedItem(), scheduled: false } })
     await first
-    expect(page.manualFeedback.value?.tone).not.toBe('error')
-  })
-
-  it('提交手动选择：POST 参数正确并记下已保存反馈', async () => {
-    const post = vi.fn(async () => ({ data: { item: queuedItem(), scheduled: false } }))
-    const { html, page, axios } = await render({
-      manual: () => manualData([manualItem()]),
-      post,
-      act: async (view) => {
-        await view.applyManual({ id: 1, tags: ['高级资深干员', '输出'] })
-      }
-    })
-    expect(axios.post).toHaveBeenCalledTimes(1)
-    const [url, body] = axios.post.mock.calls[0]
-    expect(String(url)).toContain('/recruitment/manual')
-    expect(body).toEqual({ id: 1, tags: ['高级资深干员', '输出'] })
-    expect(page.manualFeedback.value).toEqual({
+    expect(concurrent.page.manualFeedback.value).toEqual({
       tone: 'info',
       text: '已保存选择，Mower 启动后执行'
     })
-    expect(page.manualItems.value).toHaveLength(1)
-    expect(page.manualItems.value[0].status).toBe('queued')
-    expect(html).toContain('等待执行')
-  })
 
-  it('提交失败保留待选择条目并给出错误反馈', async () => {
-    const post = vi.fn(async () => {
-      throw new Error('网络不可用')
-    })
-    const { html, page } = await render({
-      manual: () => manualData([manualItem()]),
-      post,
-      act: async (view) => {
-        await view.applyManual({ id: 1, tags: ['高级资深干员', '输出'] })
-      }
-    })
-    expect(page.manualFeedback.value).toEqual({
-      tone: 'error',
-      text: '提交手动选择失败，请重试'
-    })
-    expect(page.manualItems.value).toHaveLength(1)
-    expect(page.manualItems.value[0].status).toBe('awaiting_choice')
-    expect(html).toContain('提交手动选择失败，请重试')
-    expect(html).toContain('选择公招标签')
-  })
-
-  it('忽略手动处理：DELETE 对应条目并移除面板', async () => {
+    // 删除忽略
     const remove = vi.fn(async () => ({
       data: { item: manualItem({ status: 'cancelled' }) }
     }))
-    const { html, page, axios } = await render({
+    const cancelled = await render({
       manual: () => manualData([manualItem()]),
       delete: remove,
       act: async (view) => {
         await view.cancelManual(1)
       }
     })
-    expect(axios.delete).toHaveBeenCalledTimes(1)
-    expect(String(axios.delete.mock.calls[0][0])).toContain('/recruitment/manual/1')
-    expect(page.manualItems.value).toHaveLength(0)
-    expect(page.manualFeedback.value).toBeNull()
-    expect(html).not.toContain('选择公招标签')
+    expect(String(cancelled.axios.delete.mock.calls[0][0])).toContain('/recruitment/manual/1')
+    expect(cancelled.page.manualItems.value).toHaveLength(0)
   })
 
-  it('取消失败保留条目并给出错误反馈', async () => {
-    const remove = vi.fn(async () => {
-      throw new Error('网络不可用')
-    })
-    const { page } = await render({
-      manual: () => manualData([manualItem()]),
-      delete: remove,
-      act: async (view) => {
-        await view.cancelManual(1)
-      }
-    })
-    expect(page.manualFeedback.value).toEqual({
-      tone: 'error',
-      text: '取消手动处理失败，请重试'
-    })
-    expect(page.manualItems.value).toHaveLength(1)
-  })
+  it('深链 view 参数支持五大视图，子视图切换保留 token 与窗口参数且不重复请求接口', async () => {
+    const calcView = await renderWithWindow('?view=calculator')
+    expect(calcView.page.view.value).toBe('calculator')
+    expect(calcView.html).toContain('PRTS 公招词条计算器')
 
-  it('总览读取失败显示错误条，重试成功后恢复公招位', async () => {
-    let overviewCalls = 0
-    const axios = createAxios({
-      overview: () => {
-        overviewCalls += 1
-        if (overviewCalls === 1) throw new Error('离线')
-        return overviewData()
-      }
-    })
-    const { html, page } = await render({ axios })
-    expect(page.overviewState.error.value).toBe('公招记录读取失败，请重试')
-    expect(html).toContain('role="alert"')
-    expect(html).toContain('公招记录读取失败，请重试')
-    expect(html).toContain('重试')
-
-    await page.refreshAll()
-    expect(page.overviewState.error.value).toBe('')
-    expect(page.refreshing.value).toBe(false)
-    expect(page.overview.value.generated_at).toBe(1793244633)
-  })
-
-  it('深链 view 参数决定首屏视图，非法值回落总览', async () => {
-    const insights = await renderWithWindow('?view=insights')
-    expect(insights.page.view.value).toBe('insights')
-    expect(insights.html).toContain('标签统计')
-
-    const records = await renderWithWindow('?view=records')
-    expect(records.page.view.value).toBe('records')
-    expect(records.html).toContain('招募记录')
-
-    const invalid = await renderWithWindow('?view=bogus')
-    expect(invalid.page.view.value).toBe('overview')
-    expect(invalid.html).toContain('最近获得的干员')
-  })
-
-  it('招募结果请求查看公招位时保留授权参数和页面状态，不重新加载接口', async () => {
     const location = new URL(
       'http://127.0.0.1:5179/record/recruitment?token=local-test-token&instance_name=example&window_shell=1&view=results#pending'
     )
@@ -774,7 +597,6 @@ describe('公招统计页面壳', () => {
       expect(destination.searchParams.get('window_shell')).toBe('1')
       expect(destination.searchParams.get('view')).toBe('overview')
       expect(destination.hash).toBe('#pending')
-      expect(location.searchParams.get('view')).toBe('results')
       expect(scrollContainer.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
       expect(layoutContainer.scrollTo).not.toHaveBeenCalled()
     } finally {

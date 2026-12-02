@@ -12,6 +12,7 @@ const render = (props = {}) =>
       render: () =>
         h(RecruitManualPanel, {
           items: [],
+          poolRoster: {},
           saving: false,
           choosingId: null,
           error: '',
@@ -99,8 +100,8 @@ function oneStarItem(overrides = {}) {
   })
 }
 
-const countTags = (html) => (html.match(/class="[^"]* manual__tag"/g) || []).length
-const countCombos = (html) => (html.match(/class="[^"]*manual__combo"/g) || []).length
+const countTags = (html) => (html.match(/(?:^|[\s"])manual__tag(?=[\s"])/g) || []).length
+const countCombos = (html) => (html.match(/(?:^|[\s"])manual__combo(?=[\s"])/g) || []).length
 
 describe('bestCombinationForTags', () => {
   const combinations = [
@@ -124,7 +125,7 @@ describe('bestCombinationForTags', () => {
     })
   })
 
-  it('保底星级相同时取 tag 更少的组合', () => {
+  it('保底星级相同时取标签更少的组合', () => {
     expect(bestCombinationForTags(combinations, ['输出', '生存', '近战位'])).toEqual({
       combo: combinations[0],
       fallback: true
@@ -139,7 +140,7 @@ describe('bestCombinationForTags', () => {
 })
 
 describe('toggleTagSelection', () => {
-  it('最多保留 3 个 tag，重复点击取消', () => {
+  it('最多保留 3 个标签，重复点击取消', () => {
     let tags = []
     tags = toggleTagSelection(tags, '高级资深干员')
     tags = toggleTagSelection(tags, '输出')
@@ -158,167 +159,129 @@ describe('toggleTagSelection', () => {
 })
 
 describe('手动选择工作台', () => {
-  it('默认展示五个标签与当前保底，其他组合放在可展开的列表中', async () => {
-    const html = clean(await render({ items: [sampleItem()] }))
-    expect(html).not.toContain('RARE TAG · MANUAL')
+  it('五个标签和提交操作可直接使用，可展开查看备选组合和森空岛持有状态', async () => {
+    const html = clean(
+      await render({
+        items: [sampleItem()],
+        poolRoster: {
+          char_1: { owned: false, potential: null },
+          char_2: { owned: true, potential: 6 }
+        }
+      })
+    )
+    expect(html).toContain('id="recruit-manual-slot-2"')
     expect(html).toContain('选择公招标签')
-    expect(html).toContain('待选择')
-    expect(html).toContain('2 号公招位')
+    expect(html).toContain('2 号公招位 · 待选择')
     expect(html).toContain('aria-label="2 号公招位，选择标签，最多 3 个"')
     expect(countTags(html)).toBe(5)
-    expect((html.match(/aria-pressed="true"/g) || []).length).toBeGreaterThanOrEqual(3)
-    expect(html).toContain('rc-tag--rare')
-    expect(html).toContain('6★')
-    expect(html).toContain('9 小时必得')
-    expect(html).toContain('招募时长设为 9 小时，高级资深干员标签会保留')
-    expect(html).toContain('9 小时必得 · 候选 3 位')
-    expect(html).toContain('<details class="manual__combinations"><summary>可选组合</summary>')
+    expect(countCombos(html)).toBe(3)
+    const collapsed = html.replace(/<details[^>]*>[\s\S]*?<\/details>/g, '')
+    expect(countTags(collapsed)).toBe(5)
+    expect(collapsed).toContain('交给 Mower 执行')
+    expect(countCombos(collapsed)).toBe(0)
+    expect(collapsed).not.toContain('候选1')
+    expect(html).toContain('查看可选组合')
     expect(html).toContain('推荐')
-    expect(html).toContain('候选1')
-    expect(html).toContain('9 小时')
+    expect(html).toContain('6★')
+    expect(html).toContain('6★ 必得')
+    expect(html).toContain('招募时长 9 小时')
+    expect(html).toContain('保底星级候选干员（3 位）')
+    expect(html).toContain('高级资深干员标签会保留')
+    expect(html).toContain('未持有')
+    expect(html).toContain('满潜')
     expect(html).toContain('交给 Mower 执行')
     expect(html).toContain('跳过本次')
     expect(html).toContain('已选标签 2/3')
-    expect((html.match(/已选标签 2\/3/g) || []).length).toBe(1)
-    expect(countCombos(html)).toBe(3)
     expect(html).not.toMatch(/undefined|NaN/)
-    expect(html).not.toContain('第一步')
   })
 
-  it('低星级结果仍显示组合保底及其成立条件', async () => {
-    const item = sampleItem({
-      tags: ['输出', '生存', '近战位', '远程位', '治疗'],
-      combinations: [{ tags: ['输出', '生存'], stars: 3, candidates: [candidate(9, 3)] }],
-      recommended: { tags: ['输出', '生存'], stars: 3, candidates: [candidate(9, 3)] }
-    })
-    const html = clean(await render({ items: [item] }))
-    expect(html).toContain('3★')
-    expect(html).toContain('组合保底')
-    expect(html).toContain('标签全部保留时，结果至少为此星级')
-    expect(html).not.toContain('必得')
+  it('资深组合在 9 小时显示必得与免划说明，普通组合只写组合保底', async () => {
+    const seniorHtml = clean(await render({ items: [seniorItem()] }))
+    expect(seniorHtml).toContain('5★ 必得')
+    expect(seniorHtml).toContain('招募时长 9 小时')
+    expect(seniorHtml).toContain('资深干员标签会保留')
+    expect(seniorHtml).not.toContain('组合保底')
+
+    const ordinaryHtml = clean(await render({ items: [ordinaryItem()] }))
+    expect(ordinaryHtml).toContain('4★ 组合保底')
+    expect(ordinaryHtml).toContain('保底星级候选干员（2 位）')
+    expect(ordinaryHtml).toContain('标签全部保留时，结果至少为此星级')
+    expect(ordinaryHtml).toContain('招募时长 9 小时')
+    expect(ordinaryHtml).not.toContain('必得')
   })
 
-  it('资深组合在 9:00 显示必得与免划说明，值按组合星级', async () => {
-    const html = clean(await render({ items: [seniorItem()] }))
-    expect(html).toContain('9 小时必得')
-    expect(html).toContain('招募时长设为 9 小时，资深干员标签会保留')
-    expect(html).toContain('5★')
-    expect(html).toContain('9 小时必得 · 候选 2 位')
-    expect(html).not.toContain('组合保底')
-  })
-
-  it('普通组合只写组合保底，任何位置都不出现必得', async () => {
-    const html = clean(await render({ items: [ordinaryItem()] }))
-    expect(html).toContain('组合保底')
-    expect(html).toContain('标签全部保留时，结果至少为此星级')
-    expect(html).toContain('组合保底 · 候选 2 位')
-    expect(html).toContain('招募时长 9 小时')
-    expect(html).not.toContain('必得')
-    expect(html).not.toMatch(/必得\s*[3456]★/)
-  })
-
-  it('1 星组合额外提示 3:50 与长时长会划掉标签', async () => {
+  it('一星支援机械组合提示 3 小时 50 分招募时长', async () => {
     const html = clean(await render({ items: [oneStarItem()] }))
     expect(html).toContain('组合保底')
-    expect(html).toContain('标签全部保留时，结果至少为此星级')
-    expect(html).toContain('选择 3 小时 50 分招募一星干员')
-    expect(html).toContain('3 小时 50 分')
+    expect(html).toContain('招募时长 3 小时 50 分')
     expect(html).not.toContain('必得')
   })
 
-  it('组合快捷行同样区分 9 小时必得与组合保底', async () => {
-    const html = clean(await render({ items: [sampleItem()] }))
-    expect((html.match(/9 小时必得/g) || []).length).toBeGreaterThanOrEqual(3)
-    expect(html).toContain('组合保底')
-    expect(html).toContain('招募时长设为 9 小时，高级资深干员标签会保留')
-  })
-
-  it('所选标签无精确组合时按子集组合计算保底并说明', async () => {
+  it('所选标签无精确组合时按子集组合计算保底并说明，候选超过 12 位显示剩余数量', async () => {
+    const candidates = Array.from({ length: 14 }, (_, index) => candidate(index + 10))
     const item = sampleItem({
       tags: ['高级资深干员', '输出', '生存', '近战位', '远程位'],
-      combinations: [{ tags: ['高级资深干员'], stars: 6, candidates: [candidate(40, 6)] }],
+      combinations: [{ tags: ['高级资深干员'], stars: 6, candidates }],
       recommended: {
         tags: ['高级资深干员', '输出'],
         stars: 6,
-        candidates: [candidate(40, 6)]
+        candidates
       }
     })
     const html = clean(await render({ items: [item] }))
-    expect(html).toContain('按所选标签中的 高级资深干员 组合计算保底')
-    expect(html).toContain('manual__guarantee-note is-fallback')
-    expect(html).toContain('已选标签 2/3')
+    expect(html).toContain('保底星级按「高级资深干员」计算')
+    expect(html).toContain('另有 2 位')
+    expect(html).toContain('保底星级候选干员（14 位）')
   })
 
-  it('候选超过 8 位时显示剩余数量', async () => {
-    const candidates = Array.from({ length: 10 }, (_, index) => candidate(index + 10))
-    const item = sampleItem({
-      combinations: [{ tags: ['高级资深干员', '输出'], stars: 6, candidates }],
-      recommended: { tags: ['高级资深干员', '输出'], stars: 6, candidates }
-    })
-    const html = clean(await render({ items: [item] }))
-    expect(html).toContain('+2')
-    expect(html).toContain('候选 10 位')
-    expect(html).toContain('aria-label="候选干员 10 位"')
-  })
-
-  it('等待执行时收成紧凑状态条，不再渲染大面板', async () => {
-    const item = sampleItem({
+  it('已入队的记录提供执行入口，提交进行中只显示进度', async () => {
+    const queued = sampleItem({
       status: 'queued',
       selected_tags: ['高级资深干员', '输出'],
       expected_star: 6,
       status_detail: 'no_permit'
     })
-    const html = clean(await render({ items: [item] }))
-    expect(html).toContain('等待执行')
-    expect(html).toContain('2 号公招位')
-    expect(html).toContain('已选')
-    expect(html).toContain('高级资深干员')
-    expect(html).toContain('输出')
-    expect(html).toContain('等待 Mower 执行 · 许可不足')
-    expect(html).toContain('立即执行')
-    expect(html).toContain('跳过本次')
-    expect(html).toContain('manual__compact')
-    expect(html).not.toContain('选择公招标签')
-    expect(html).not.toContain('交给 Mower 执行')
-  })
+    const queuedHtml = clean(await render({ items: [queued] }))
+    expect(queuedHtml).toContain('等待执行')
+    expect(queuedHtml).toContain('招聘许可不足，等待执行')
+    expect(queuedHtml).toContain('立即执行')
+    expect(queuedHtml).toContain('manual__compact')
+    expect(queuedHtml).not.toContain('交给 Mower 执行')
 
-  it('多个待处理记录各渲染一张工作台', async () => {
-    const html = clean(
-      await render({ items: [sampleItem({ id: 7 }), sampleItem({ id: 8, slot: 3 })] })
+    const deliveringHtml = clean(
+      await render({ items: [sampleItem()], saving: true, choosingId: 7 })
     )
-    expect((html.match(/选择公招标签/g) || []).length).toBe(2)
-    expect(html).toContain('2 号公招位')
-    expect(html).toContain('3 号公招位')
+    expect(deliveringHtml).toContain('正在保存更改')
+    expect(deliveringHtml).toContain('aria-busy="true"')
+    expect(deliveringHtml).not.toContain('已提交')
+    expect(deliveringHtml).toContain('manual__waiting')
   })
 
-  it('没有待处理记录时不渲染任何内容', async () => {
-    const html = clean(await render())
-    expect(html.trim()).not.toContain('稀有标签')
-    expect(html.trim()).not.toContain('manual')
-  })
+  it('没有待处理记录时不渲染任何内容，有反馈或错误时正确呈现', async () => {
+    const empty = clean(await render())
+    expect(empty.trim()).not.toContain('manual')
 
-  it('展示提交反馈与错误文案', async () => {
-    const offline = clean(
+    const withFeedback = clean(
       await render({
         items: [sampleItem()],
-        feedback: { tone: 'info', text: '已保存选择，Mower 启动后执行' },
-        loading: false
+        feedback: { tone: 'info', text: '已保存选择，Mower 启动后执行' }
       })
     )
-    expect(offline).toContain('已保存选择，Mower 启动后执行')
-    const failed = clean(await render({ items: [sampleItem()], error: '提交手动选择失败，请重试' }))
-    expect(failed).toContain('提交手动选择失败，请重试')
-  })
+    expect(withFeedback).toContain('已保存选择，Mower 启动后执行')
 
-  it('提交瞬间显示等待 Mower 开始招募 的成功区，随后由父级数据收回紧凑条', async () => {
-    const html = clean(await render({ items: [sampleItem()], saving: true, choosingId: 7 }))
-    expect(html).toContain('等待 Mower 开始招募')
-    expect(html).toContain('已提交')
-    expect(html).toContain('已选标签')
-    expect(html).toContain('Mower 已收到')
-    expect(html).toContain('等待开招')
-    expect(html).not.toContain('交给 Mower 执行')
-    expect(html).not.toContain('忽略')
-    expect(html).toContain('manual__waiting')
+    const withError = clean(
+      await render({ items: [sampleItem()], error: '提交手动选择失败，请重试' })
+    )
+    expect(withError).toContain('提交手动选择失败，请重试')
+
+    const finished = clean(
+      await render({
+        items: [],
+        feedback: { tone: 'success', text: 'Mower 已在 2 号公招位开始招募' }
+      })
+    )
+    expect(finished).toContain('role="status"')
+    expect(finished).toContain('Mower 已在 2 号公招位开始招募')
+    expect(finished).not.toContain('交给 Mower 执行')
   })
 })

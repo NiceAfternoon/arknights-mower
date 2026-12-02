@@ -1,11 +1,8 @@
 <script setup>
-/**
- * 总览视图：公招位看板、稀有标签 手动选择工作台与干员获取排行。
- * Hero 由页面壳统一渲染，这里只组合内容区。
- */
 import { computed, ref } from 'vue'
-import { useCountUp } from '@/composables/useCountUp'
-import { avatarUrl, starColor, starsText } from './format'
+import { RECRUIT_POOL } from './calculator'
+import { DASH, avatarUrl, countText } from './format'
+import RecruitBaseStaffing from './RecruitBaseStaffing.vue'
 import RecruitManualPanel from './RecruitManualPanel.vue'
 import RecruitSlotBoard from './RecruitSlotBoard.vue'
 
@@ -17,109 +14,197 @@ const props = defineProps({
   choosingId: { type: Number, default: null },
   manualError: { type: String, default: '' },
   feedback: { type: Object, default: null },
-  readAt: { type: Number, default: null },
-  refreshing: { type: Boolean, default: false },
   statsLoading: { type: Boolean, default: false },
   statsError: { type: String, default: '' }
 })
-const emit = defineEmits(['choose-manual', 'cancel-manual', 'refresh', 'switch-view'])
+
+const emit = defineEmits([
+  'choose-manual',
+  'cancel-manual',
+  'switch-view',
+  'open-pending',
+  'open-calculator'
+])
+
+const brokenImages = ref(new Set())
 
 const manualItems = computed(() => (Array.isArray(props.manual?.items) ? props.manual.items : []))
+const poolRoster = computed(() => props.overview?.base?.pool_roster || {})
 
 const statsReady = computed(() => typeof props.stats?.generated_at === 'number')
-
 const summary = computed(() => props.stats?.summary || {})
 
-/* 完全没有记录时不显示假零，用破折号说明—。 */
 const hasRecords = computed(() => {
   if (!statsReady.value) return false
   const coverage = props.stats?.coverage || {}
-  const eventCount = typeof coverage.event_count === 'number' ? coverage.event_count : 0
-  const tagGroups = typeof summary.value.tag_groups === 'number' ? summary.value.tag_groups : 0
-  const operators = Array.isArray(props.stats?.operators) ? props.stats.operators.length : 0
-  return eventCount > 0 || tagGroups > 0 || operators > 0
+  return (
+    (coverage.event_count || 0) > 0 ||
+    (summary.value.tag_groups || 0) > 0 ||
+    (Array.isArray(props.stats?.operators) && props.stats.operators.length > 0)
+  )
 })
 
-const startsSource = computed(() => numberOrZero(summary.value.starts, statsReady.value))
-const resultsSource = computed(() => numberOrZero(summary.value.results, statsReady.value))
-const topSource = computed(() => numberOrZero(summary.value.top, statsReady.value))
-
-const startsDisplay = useCountUp(startsSource)
-const resultsDisplay = useCountUp(resultsSource)
-const topDisplay = useCountUp(topSource)
-
-function numberOrZero(value, ready) {
-  return ready && typeof value === 'number' && Number.isFinite(value) ? value : 0
+function metricText(value) {
+  return hasRecords.value ? countText(value) : DASH
 }
 
-function countText(display) {
-  if (!hasRecords.value) return '—'
-  const value = Number(display)
-  return Number.isFinite(value) ? Math.round(value).toLocaleString('zh-CN') : '—'
-}
-
-const operatorRows = computed(() => {
+const topOperators = computed(() => {
   const rows = Array.isArray(props.stats?.operators) ? props.stats.operators : []
   return [...rows]
-    .sort((left, right) => (right.count || 0) - (left.count || 0))
-    .slice(0, 6)
+    .sort(
+      (a, b) =>
+        (b.count || 0) - (a.count || 0) ||
+        (b.stars || 0) - (a.stars || 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')
+    )
+    .slice(0, 3)
     .map((row) => ({
       key: row.char_id || row.name,
       name: typeof row.name === 'string' ? row.name : '未知干员',
-      stars: Number.isInteger(row.stars) ? row.stars : null,
       count: typeof row.count === 'number' && Number.isFinite(row.count) ? row.count : null
     }))
 })
 
-const scopeLine = computed(() => {
-  const filters = props.stats?.filters || {}
-  const rangeLabel = filters.start == null && filters.end == null ? '全部历史' : '统计区间'
-  const slotLabel = filters.slot ? filters.slot + ' 号公招位' : '全部公招位'
-  const prefix = props.refreshing ? '刷新中 · ' : ''
-  return prefix + rangeLabel + ' · ' + slotLabel + ' · 比例按当前范围内的公招记录计算'
+const robotRoster = computed(() => {
+  const current = props.stats?.current_potential
+  if (current?.available && Array.isArray(current.robots) && current.robots.length) {
+    return current.robots.slice(0, 8).map((r) => ({
+      charId: r.char_id || r.name,
+      name: r.name,
+      owned: r.owned,
+      potential: Number.isInteger(r.potential) ? r.potential : null
+    }))
+  }
+  const robotsFromPool = RECRUIT_POOL.filter((op) => op.tags.includes('支援机械'))
+  return robotsFromPool.map((op) => {
+    const rosterEntry = poolRoster.value?.[op.charId]
+    return {
+      charId: op.charId,
+      name: op.name,
+      owned: typeof rosterEntry?.owned === 'boolean' ? rosterEntry.owned : null,
+      potential: Number.isInteger(rosterEntry?.potential) ? rosterEntry.potential : null
+    }
+  })
 })
 
-const failedAvatars = ref(new Set())
+const robotSummaryText = computed(() => {
+  const known = robotRoster.value.filter((r) => typeof r.owned === 'boolean')
+  if (!known.length) return '同步森空岛后显示潜能进度'
+  const owned = known.filter((r) => r.owned).length
+  const full = known.filter((r) => r.potential === 6).length
+  return `已持有 ${owned}/${robotRoster.value.length} · 满潜 ${full}`
+})
 
-function avatarKey(row) {
-  return row?.key || row?.name || ''
+function robotStateLabel(robot) {
+  if (robot.owned === false) return '未持有'
+  if (robot.potential === 6) return '满潜'
+  if (Number.isInteger(robot.potential)) return `${robot.potential}潜`
+  return '待同步'
 }
 
-function avatarFailed(row) {
-  return failedAvatars.value.has(avatarKey(row))
+function imageBroken(key) {
+  return brokenImages.value.has(key)
 }
 
-function markAvatarFailed(row) {
-  const key = avatarKey(row)
-  if (!key || failedAvatars.value.has(key)) return
-  failedAvatars.value = new Set([...failedAvatars.value, key])
+function markBroken(key) {
+  if (!key || brokenImages.value.has(key)) return
+  brokenImages.value = new Set([...brokenImages.value, key])
+}
+
+function initialOf(name) {
+  return typeof name === 'string' && name ? name.slice(0, 1).toUpperCase() : '?'
 }
 
 function switchToResults() {
   emit('switch-view', 'results')
 }
-
-function operatorLabel(row) {
-  const count = row.count === null ? '次数未记录' : row.count + ' 次'
-  return row.name + '，' + count + '，查看招募结果'
-}
-
-function initialOf(row) {
-  return row.name ? row.name.slice(0, 1).toUpperCase() : '?'
-}
 </script>
 
 <template>
-  <div class="overview">
-    <section class="overview__slots rc-panel" aria-labelledby="recruit-slots-title">
-      <h2 id="recruit-slots-title" class="overview__title">公招位</h2>
-      <RecruitSlotBoard :slots="overview?.slots || []" :manual-items="manualItems" />
+  <div class="ov">
+    <section class="summary rc-panel" aria-labelledby="recruit-haul-heading">
+      <div class="summary__totals">
+        <h2 id="recruit-haul-heading">累计聘用</h2>
+        <p class="summary__total">
+          <strong class="rc-num">{{ metricText(summary.results) }}</strong>
+          <span v-if="hasRecords">次</span>
+        </p>
+        <dl class="summary__metrics">
+          <div>
+            <dt>已确认开招</dt>
+            <dd>{{ metricText(summary.starts) }}<small v-if="hasRecords">次</small></dd>
+          </div>
+          <div>
+            <dt>高级资深干员标签</dt>
+            <dd>{{ metricText(summary.top) }}<small v-if="hasRecords">组</small></dd>
+          </div>
+          <div>
+            <dt>资深干员标签</dt>
+            <dd>{{ metricText(summary.senior) }}<small v-if="hasRecords">组</small></dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="summary__ranking">
+        <div class="ov__head">
+          <h2>聘用次数排行</h2>
+          <button type="button" class="rc-link" @click="switchToResults">查看招募结果 →</button>
+        </div>
+        <ol v-if="topOperators.length" class="rank-list">
+          <li v-for="op in topOperators" :key="op.key">
+            <span class="rc-avatar rank-list__avatar">
+              <img
+                v-if="!imageBroken('haul:' + op.name)"
+                :src="avatarUrl(op.name)"
+                alt=""
+                @error="markBroken('haul:' + op.name)"
+              />
+              <span v-else>{{ initialOf(op.name) }}</span>
+            </span>
+            <span class="rank-list__name">{{ op.name }}</span>
+            <span class="rank-list__track" aria-hidden="true">
+              <i
+                :style="{
+                  width:
+                    (topOperators[0].count > 0 ? (100 * op.count) / topOperators[0].count : 0) + '%'
+                }"
+              />
+            </span>
+            <span class="rank-list__count">{{ countText(op.count) }} 次</span>
+          </li>
+        </ol>
+        <p v-else class="summary__empty">
+          {{
+            !statsReady && statsLoading
+              ? '正在读取招募记录…'
+              : !statsReady && statsError
+                ? '暂时无法读取招募记录'
+                : '暂无聘用记录。Mower 识别到聘用结果后，会在这里显示干员和次数。'
+          }}
+        </p>
+      </div>
     </section>
 
-    <details v-if="manualItems.length" id="recruit-manual-workspace" class="overview__manual">
-      <summary>手动处理</summary>
+    <section class="ov__slots" aria-labelledby="recruit-slots-heading">
+      <header class="ov__head">
+        <h2 id="recruit-slots-heading">公招位状态</h2>
+        <button type="button" class="rc-link" @click="emit('open-calculator', [])">
+          公招计算器 →
+        </button>
+      </header>
+      <RecruitSlotBoard
+        :slots="overview?.slots || []"
+        :manual-items="manualItems"
+        :pool-roster="poolRoster"
+        @open-pending="emit('open-pending', $event)"
+        @simulate-tags="emit('open-calculator', $event.tags)"
+      />
+    </section>
+
+    <div v-if="manualItems.length || feedback" id="recruit-manual-workspace">
       <RecruitManualPanel
         :items="manualItems"
+        :pool-roster="poolRoster"
         :saving="saving"
         :choosing-id="choosingId"
         :error="manualError"
@@ -127,326 +212,210 @@ function initialOf(row) {
         @choose="emit('choose-manual', $event)"
         @cancel="emit('cancel-manual', $event)"
       />
-    </details>
+    </div>
 
-    <section class="haul rc-panel rc-rise" aria-labelledby="recruit-haul-title">
-      <header class="haul__head">
-        <div>
-          <h2 id="recruit-haul-title" class="haul__title">干员获取排行</h2>
-        </div>
-        <button type="button" class="rc-link haul__link" @click="switchToResults">
-          查看招募结果 →
-        </button>
-      </header>
-
-      <div class="haul__body">
-        <ul
-          v-if="operatorRows.length"
-          class="haul__operators"
-          aria-label="按记录出货次数排序的干员"
-        >
-          <li v-for="row in operatorRows" :key="row.key" class="haul__operator-item">
-            <button
-              type="button"
-              class="haul__operator"
-              :aria-label="operatorLabel(row)"
-              @click="switchToResults"
-            >
-              <span
-                class="rc-avatar haul__avatar"
-                :style="{ '--rc-star-tone': starColor(row.stars) }"
-              >
-                <img
-                  v-if="!avatarFailed(row)"
-                  :src="avatarUrl(row.name)"
-                  alt=""
-                  loading="lazy"
-                  @error="markAvatarFailed(row)"
-                />
-                <span v-else class="rc-avatar__fallback" aria-hidden="true">{{
-                  initialOf(row)
-                }}</span>
-              </span>
-              <span class="haul__operator-name">{{ row.name }}</span>
-              <span class="haul__operator-stars">{{ starsText(row.stars) }}</span>
-              <span class="rc-mono haul__operator-count">×{{ row.count ?? '—' }}</span>
-            </button>
+    <div class="ov__details rc-panel">
+      <RecruitBaseStaffing :base="overview?.base" :office="stats?.office" />
+      <details class="rc-disclosure">
+        <summary>
+          <span>支援机械潜能</span>
+          <small>{{ robotSummaryText }}</small>
+        </summary>
+        <ul class="robot-list">
+          <li v-for="robot in robotRoster" :key="robot.charId">
+            <span class="rc-avatar">
+              <img
+                v-if="!imageBroken('robot:' + robot.name)"
+                :src="avatarUrl(robot.name)"
+                alt=""
+                loading="lazy"
+                @error="markBroken('robot:' + robot.name)"
+              />
+              <span v-else>{{ initialOf(robot.name) }}</span>
+            </span>
+            {{ robot.name }}
+            <span class="robot-list__state">{{ robotStateLabel(robot) }}</span>
           </li>
         </ul>
-        <div v-else-if="!statsReady && statsLoading" class="haul__operators" aria-hidden="true">
-          <span v-for="index in 6" :key="index" class="rc-skeleton haul__skeleton"></span>
-        </div>
-        <p v-else-if="!statsReady && statsError" class="haul__empty">统计暂不可用</p>
-        <p v-else class="haul__empty">还没有出货记录</p>
-
-        <div class="haul__numbers">
-          <div class="haul__number">
-            <span class="rc-num haul__number-value" :class="{ 'is-empty': !hasRecords }">{{
-              countText(startsDisplay)
-            }}</span>
-            <span class="haul__number-label">已确认开招</span>
-          </div>
-          <div class="haul__number">
-            <span class="rc-num haul__number-value" :class="{ 'is-empty': !hasRecords }">{{
-              countText(resultsDisplay)
-            }}</span>
-            <span class="haul__number-label">已收取干员</span>
-          </div>
-          <div class="haul__number">
-            <span class="rc-num haul__number-value" :class="{ 'is-empty': !hasRecords }">{{
-              countText(topDisplay)
-            }}</span>
-            <span class="haul__number-label">高资次数</span>
-          </div>
-        </div>
-      </div>
-
-      <p class="rc-mono haul__scope">{{ scopeLine }}</p>
-    </section>
+      </details>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.overview {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+.ov {
+  container: recruit-overview / inline-size;
+  display: grid;
+  gap: clamp(20px, 2vw, 24px);
   min-width: 0;
 }
-
-.overview__slots {
-  padding: 20px 24px 10px;
-}
-
-.overview__title {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.3;
-  font-weight: 700;
-}
-
-.overview__manual {
-  scroll-margin-top: 16px;
-}
-
-.overview__manual > summary {
-  width: fit-content;
-  padding: 5px 4px;
-  color: var(--rc-accent-ink);
-  font-size: 14px;
-  font-weight: 650;
-  cursor: pointer;
-}
-
-.overview__manual[open] > summary {
-  margin-bottom: 10px;
-}
-
-.overview__manual > summary:focus-visible {
-  outline: 2px solid var(--rc-accent);
-  outline-offset: 3px;
-}
-
-.haul {
-  padding: 22px 24px 18px;
-}
-
-html[data-mower-theme='dark'] .haul {
-  border-color: rgba(242, 239, 230, 0.22);
-}
-
-.haul__head {
+.ov__head {
   display: flex;
-  align-items: flex-end;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
   flex-wrap: wrap;
+  gap: 6px 16px;
 }
-
-.haul__title {
-  margin: 6px 0 0;
-  font-size: 20px;
-  font-weight: 700;
+.ov h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  padding: 24px 28px;
+  gap: 24px 36px;
+}
+.summary__totals {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+}
+.summary__total {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 8px 0 18px;
+  color: var(--rc-muted);
+}
+.summary__total strong {
+  font-size: clamp(44px, 4vw, 60px);
+  font-weight: 600;
   color: var(--rc-ink);
 }
-
-.haul__link {
-  font-size: 12px;
-}
-
-.haul__body {
+.summary__metrics {
   display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 24px;
-  margin-top: 16px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--rc-line-soft);
-}
-
-.haul__operators {
-  display: flex;
-  align-items: center;
-  gap: 4px;
   flex-wrap: wrap;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  min-width: 0;
+  gap: 8px 28px;
+  margin: auto 0 0;
 }
-
-.haul__operator-item {
-  min-width: 0;
-}
-
-.haul__operator {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: 68px;
-  padding: 6px 4px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  font: inherit;
-  color: var(--rc-ink-2);
-  cursor: pointer;
-  transition: background 140ms var(--rc-ease);
-}
-
-.haul__operator:hover {
-  background: var(--rc-paper-2);
-}
-
-.haul__operator:focus-visible {
-  outline: 2px solid var(--rc-accent);
-  outline-offset: 2px;
-}
-
-.haul__avatar {
-  position: relative;
-  width: 46px;
-  height: 46px;
-  border: 1px solid var(--rc-line);
-  font-size: 15px;
-}
-
-.haul__avatar .rc-avatar__fallback {
-  font-size: 15px;
-}
-
-.haul__operator-name {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.summary__metrics dt {
   font-size: 12px;
+  color: var(--rc-muted);
+}
+.summary__metrics dd {
+  margin: 2px 0 0;
+  font-size: 19px;
   font-weight: 600;
 }
-
-.haul__operator-stars {
+.summary__metrics small {
+  margin-left: 4px;
   color: var(--rc-muted);
   font-size: 12px;
-  letter-spacing: 0.02em;
-  line-height: 1;
+  font-weight: 400;
 }
-
-.haul__operator-count {
-  color: var(--rc-faint);
-  font-size: 12px;
+.summary__ranking {
+  padding-left: 32px;
+  border-left: 1px solid var(--rc-line);
 }
-
-.haul__skeleton {
-  display: block;
-  width: 46px;
-  height: 46px;
-  border-radius: 10px;
-  margin: 6px 11px;
+.summary__ranking h2 {
+  font-size: 15px;
 }
-
-.haul__empty {
-  margin: 0;
-  align-self: center;
-  color: var(--rc-muted);
-  font-size: 13px;
-}
-
-.haul__numbers {
-  display: flex;
-  gap: 22px;
-  flex: 0 0 auto;
-}
-
-.haul__number {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  min-width: 74px;
-}
-
-.haul__number-value.is-empty {
-  color: var(--rc-faint);
-  font-weight: 500;
-  opacity: 0.7;
-}
-
-.haul__number-value {
-  color: var(--rc-ink);
-  font-size: clamp(23px, 2.4vw, 30px);
-  line-height: 0.95;
-}
-
-.haul__number-label {
-  color: var(--rc-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.haul__scope {
+.rank-list,
+.robot-list {
+  list-style: none;
+  padding: 0;
   margin: 12px 0 0;
-  color: var(--rc-faint);
 }
-
-@media (max-width: 900px) {
-  .overview__slots {
-    padding: 16px 16px 6px;
-  }
-
-  .haul {
-    padding: 18px 16px 14px;
-  }
-
-  .haul__body {
-    flex-direction: column;
+.rank-list {
+  display: grid;
+  grid-template-columns: 30px fit-content(32%) minmax(12px, 1fr) max-content;
+  gap: 9px 10px;
+}
+.rank-list li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 10px;
+}
+.rank-list__avatar {
+  width: 30px;
+  height: 30px;
+}
+.rank-list__name {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+.rank-list__count {
+  text-align: right;
+  min-width: 4ch;
+}
+.rank-list__track {
+  height: 5px;
+  min-width: 12px;
+  border-radius: 4px;
+  background: var(--rc-surface-2);
+}
+.rank-list__track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--rc-accent) 66%, var(--rc-surface));
+}
+.summary__empty {
+  margin: 20px 0 0;
+  color: var(--rc-muted);
+}
+.ov__slots {
+  min-width: 0;
+}
+.ov__slots > header {
+  margin: 0 0 12px;
+}
+.robot-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+  gap: 12px 24px;
+  margin: 0;
+  padding: 6px 20px 20px;
+}
+.robot-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.robot-list .rc-avatar {
+  width: 32px;
+  height: 32px;
+}
+.robot-list__state {
+  margin-left: auto;
+  color: var(--rc-muted);
+}
+@container recruit-overview (max-width: 820px) {
+  .summary {
     gap: 16px;
+    padding: 18px;
   }
-
-  .haul__operators {
-    gap: 0;
+  .summary__ranking {
+    padding-left: 16px;
   }
-
-  .haul__operator {
-    width: 60px;
+  .summary__metrics {
+    column-gap: 16px;
   }
-
-  .haul__avatar {
-    width: 42px;
-    height: 42px;
+}
+@container recruit-overview (max-width: 640px) {
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
   }
-
-  .haul__numbers {
+  .summary__totals {
+    align-items: stretch;
+  }
+  .summary__total {
+    margin: 4px 0 10px;
+  }
+  .summary__metrics {
     justify-content: space-between;
-    gap: 12px;
-    width: 100%;
-    padding-top: 14px;
-    border-top: 1px solid var(--rc-line-soft);
   }
-
-  .haul__number {
-    min-width: 0;
-    align-items: flex-start;
+  .summary__ranking {
+    padding: 14px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--rc-line);
+  }
+  .rank-list {
+    gap: 6px;
   }
 }
 </style>

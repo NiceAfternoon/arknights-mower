@@ -215,8 +215,9 @@ def test_recognized_slot_scopes_scenes_before_the_result_and_across_same_slot_ac
     )
     assert crop is not None
     solver.recog = Recognizer(Mock())
-    solver.recog._gray = np.zeros((1080, 1920), dtype=np.uint8)
-    solver.recog.gray[730:860, 750:1920] = crop
+    frame = np.zeros((1080, 1920), dtype=np.uint8)
+    frame[730:860, 750:1920] = crop
+    solver._observe_refresh_stock = Mock()
     solver.get_recruit_tag = Mock(return_value={"治疗": (560, 550)})
     solver.recruit_tags = Mock()
 
@@ -226,7 +227,13 @@ def test_recognized_slot_scopes_scenes_before_the_result_and_across_same_slot_ac
             return scene
 
         solver.scene.side_effect = observe
-        solver.find.side_effect = lambda name, **_: position if name == button else None
+        if scene == Scene.RECRUIT_AGENT:
+            solver.recog._gray = frame
+            solver.find.side_effect = solver.recog.find
+        else:
+            solver.find.side_effect = lambda name, **_: (
+                position if name == button else None
+            )
         solver.transition()
 
     run_transition(Scene.RECRUIT_MAIN, "返回公招主界面", "recruit/begin_recruit")
@@ -234,7 +241,7 @@ def test_recognized_slot_scopes_scenes_before_the_result_and_across_same_slot_ac
     assert solver.recruit_index == 2
     run_transition(Scene.RECRUIT_MAIN, "返回后检查下一槽位", "recruit/recruit_done")
     run_transition(Scene.SKIP, "跳过开包动画")
-    run_transition(Scene.RECRUIT_AGENT, "开包干员展示", recruit.job_list[0])
+    run_transition(Scene.RECRUIT_AGENT, "开包干员展示")
     run_transition(Scene.RECRUIT_MAIN, "领取后检查原槽位", "recruit/begin_recruit")
     run_transition(Scene.RECRUIT_TAGS, "挑选2号位标签")
     solver.agent_choose[2] = choice(["治疗"])

@@ -20,9 +20,11 @@ def _query_events(**arguments):
 
 
 def _query_overview():
+    from arknights_mower.utils.recruitment_base import query_base_staffing
     from arknights_mower.utils.recruitment_record import query_overview
 
-    return query_overview()
+    overview = query_overview()
+    return {**overview, "base": query_base_staffing()}
 
 
 def _query_statistics(**arguments):

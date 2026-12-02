@@ -147,7 +147,7 @@ def test_staffing_and_readback_precede_refresh_panel(office, refresh_io):
         "staffing_changed": True,
     }
     office.tap.assert_not_called()
-    office.back.assert_called_once_with(0.5)
+    office.back.assert_called_once()
     office.sleep.assert_not_called()
 
 

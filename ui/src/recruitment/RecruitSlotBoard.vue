@@ -1,87 +1,51 @@
 <script>
-/**
- * 纯函数：根据公招位观察状态与预计完成时间给出倒计时文案。
- * now 为秒级时间戳，便于测试固定时间，不依赖真实时钟。
- */
 import { countdownText } from './format'
 import { formatTime } from './overview'
 
 export function slotTiming(row, now) {
-  const seconds = Number.isFinite(now) ? now : 0
   const expected = Number.isFinite(row?.expected_finish_at) ? row.expected_finish_at : null
   const started = Number.isFinite(row?.started_at) ? row.started_at : null
-  const observed = Number.isFinite(row?.observed_at) ? row.observed_at : null
-  const observedNote = observed ? '上次观察 ' + formatTime(observed) : '等待公招记录'
-  const expectedNote = expected ? '预计完成 ' + formatTime(expected) : ''
-  const state = row?.state
-  if (state === 'recruiting') {
-    if (expected === null) {
-      return { mode: 'note', text: '记录开招时间后显示倒计时', note: observedNote, ratio: null }
+  const observed = Number.isFinite(row?.observed_at)
+    ? '上次观察 ' + formatTime(row.observed_at)
+    : ''
+  const estimated = expected === null ? '' : '预计完成 ' + formatTime(expected)
+  if (row?.state === 'recruiting' && expected !== null && Number.isFinite(now)) {
+    if (expected <= now) {
+      return { text: '已到预计时间，等待确认', note: estimated, progress: 100 }
     }
-    if (expected <= seconds) {
-      return { mode: 'note', text: '应已完成 · 等 Mower 收取', note: expectedNote, ratio: null }
-    }
-    const remaining = expected - seconds
-    let ratio = null
-    if (started !== null && expected > started) {
-      ratio = Math.min(1, Math.max(0, remaining / (expected - started)))
-    }
-    return {
-      mode: 'countdown',
-      text: countdownText(remaining) || '00:00:00',
-      note: expectedNote,
-      ratio
-    }
+    const progress =
+      started !== null && expected > started
+        ? Math.round(100 * Math.max(0, (now - started) / (expected - started)))
+        : null
+    return { text: '剩余 ' + countdownText(expected - now), note: estimated, progress }
   }
-  if (state === 'completed') {
-    return {
-      mode: 'note',
-      text: expected ? '完成于 ' + formatTime(expected) : '等待 Mower 领取',
-      note: observedNote,
-      ratio: null
-    }
+  const descriptions = {
+    recruiting: '完成时间未记录',
+    completed: estimated || '等待收取',
+    available: '可以开始招募',
+    locked: '升级人力办公室后解锁'
   }
-  if (state === 'available') {
-    return { mode: 'note', text: '可以开始招募', note: observedNote, ratio: null }
-  }
-  if (state === 'locked') {
-    return { mode: 'note', text: '未解锁', note: observedNote, ratio: null }
-  }
-  return { mode: 'note', text: '运行公招后显示状态', note: '', ratio: null }
-}
-
-export const RING_CIRCUMFERENCE = 2 * Math.PI * 16
-
-export function ringDash(ratio) {
-  if (!Number.isFinite(ratio)) return ''
-  const value = Math.min(1, Math.max(0, ratio))
-  return value * RING_CIRCUMFERENCE + ' ' + RING_CIRCUMFERENCE
+  return { text: descriptions[row?.state] || '等待公招记录', note: observed, progress: null }
 }
 </script>
 
 <script setup>
-/**
- * 按公招位列出状态、倒计时、标签、最近获得的干员和待处理事项。
- */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { avatarUrl, starColor, starsText } from './format'
+import { analyzeSlotPool } from './calculator'
+import { avatarUrl, durationText as formatSlotDuration } from './format'
 import { slotStates } from './overview'
-import { isRareTag, rareShortName, tagToneClass } from './tags'
+import { isRareTag } from './tags'
 
 const props = defineProps({
   slots: { type: Array, default: () => [] },
-  manualItems: { type: Array, default: () => [] }
+  manualItems: { type: Array, default: () => [] },
+  poolRoster: { type: Object, default: () => ({}) }
 })
 
-const PILL_TONES = {
-  available: 'rc-pill rc-pill--info',
-  recruiting: 'rc-pill rc-pill--live',
-  completed: 'rc-pill rc-pill--gold',
-  muted: 'rc-pill rc-pill--muted'
-}
+const emit = defineEmits(['open-pending', 'simulate-tags'])
 
 const now = ref(Math.floor(Date.now() / 1000))
-const failedAvatars = ref(new Set())
+const brokenImages = ref(new Set())
 let ticker = null
 
 onMounted(() => {
@@ -117,7 +81,8 @@ const board = computed(() =>
     const row =
       (props.slots || []).find((item) => item?.slot === slot && item && typeof item === 'object') ||
       null
-    const state = slotStates[row?.state] || slotStates.unknown
+    const rawState = Object.hasOwn(slotStates, row?.state) ? row.state : 'unknown'
+    const state = slotStates[rawState] || slotStates.unknown
     const pending = pendingFor(slot)
     const selectedTags = Array.isArray(row?.selected_tags)
       ? row.selected_tags.filter((tag) => typeof tag === 'string')
@@ -126,343 +91,297 @@ const board = computed(() =>
       row?.last_result && typeof row.last_result === 'object' && row.last_result.name
         ? row.last_result
         : null
+    const durationText =
+      Number.isInteger(row?.duration_minutes) && row.duration_minutes > 0
+        ? formatSlotDuration(row.duration_minutes)
+        : ''
+    const tags = tagNames(row)
+    const poolAnalysis = rawState === 'locked' ? null : analyzeSlotPool(row, props.poolRoster)
+
     return {
       slot,
-      locked: row?.state === 'locked',
+      rawState,
       state,
-      pillClass: PILL_TONES[state.tone] || PILL_TONES.muted,
-      bookmark: pending ? (pending.status === 'queued' ? '等待执行' : '待处理') : '',
-      tags: tagNames(row),
+      bookmark: pending ? (pending.status === 'queued' ? '等待执行' : '选择标签') : '',
+      durationText,
+      tags,
       selectedTags,
       lastResult,
-      timing: slotTiming(row, now.value)
+      source: row,
+      poolAnalysis
     }
   })
 )
 
-function isSelected(row, tag) {
-  return row.selectedTags.includes(tag)
+const timings = computed(() => board.value.map((row) => slotTiming(row.source, now.value)))
+
+function imageBroken(key) {
+  return brokenImages.value.has(key)
 }
 
-function chipLabel(tag) {
-  return isRareTag(tag) ? rareShortName(tag) : tag
-}
-
-function chipTitle(tag) {
-  return isRareTag(tag) ? tag + '（稀有标签）' : tag
-}
-
-function avatarKey(result) {
-  return result?.char_id || result?.name || ''
-}
-
-function avatarFailed(result) {
-  return failedAvatars.value.has(avatarKey(result))
-}
-
-function markAvatarFailed(result) {
-  const key = avatarKey(result)
-  if (!key || failedAvatars.value.has(key)) return
-  failedAvatars.value = new Set([...failedAvatars.value, key])
-}
-
-function initialOf(result) {
-  const name = typeof result?.name === 'string' ? result.name : ''
-  return name ? name.slice(0, 1).toUpperCase() : '?'
-}
-
-function resultTitle(result) {
-  const stars = Number.isInteger(result?.stars) ? result.stars + '★' : '星级未记录'
-  return (result?.name || '未知干员') + ' · ' + stars
+function markBroken(key) {
+  if (!key || brokenImages.value.has(key)) return
+  brokenImages.value = new Set([...brokenImages.value, key])
 }
 
 function slotLabel(slot) {
-  return slot + ' 号公招位'
+  return `${slot} 号公招位`
 }
 </script>
 
 <template>
   <div class="board">
-    <div class="slot board__labels" aria-hidden="true">
-      <span>公招位</span>
-      <span>进度</span>
-      <span>标签</span>
-      <span>最近获得的干员</span>
-    </div>
     <article
-      v-for="row in board"
+      v-for="(row, index) in board"
       :key="row.slot"
       class="slot"
-      :aria-label="slotLabel(row.slot) + '，' + row.state.label"
+      :aria-label="`${slotLabel(row.slot)}，${row.state.label}`"
     >
-      <header class="slot__head">
-        <h3 class="slot__name">{{ slotLabel(row.slot) }}</h3>
-        <span :class="row.pillClass">{{ row.state.label }}</span>
-        <span v-if="row.bookmark" class="slot__bookmark">{{ row.bookmark }}</span>
-      </header>
-
-      <div class="slot__timer">
-        <svg
-          v-if="row.timing.ratio !== null"
-          class="slot__ring"
-          viewBox="0 0 44 44"
-          aria-hidden="true"
-        >
-          <circle class="slot__ring-track" cx="22" cy="22" r="16" />
-          <circle
-            class="slot__ring-fill"
-            cx="22"
-            cy="22"
-            r="16"
-            :stroke-dasharray="ringDash(row.timing.ratio)"
-            transform="rotate(-90 22 22)"
-          />
-        </svg>
-        <div class="slot__timer-text">
-          <span v-if="row.timing.mode === 'countdown'" class="rc-num slot__countdown">{{
-            row.timing.text
-          }}</span>
-          <span v-else-if="!row.locked" class="slot__timing-note">{{ row.timing.text }}</span>
-          <span v-if="row.timing.note" class="rc-mono slot__timer-meta">{{ row.timing.note }}</span>
-        </div>
+      <h3 class="slot__name">{{ slotLabel(row.slot) }}</h3>
+      <p class="slot__state" :class="`is-${row.rawState}`">{{ row.state.label }}</p>
+      <span class="slot__timing">{{ timings[index].text }}</span>
+      <span v-if="timings[index].note" class="slot__meta">{{ timings[index].note }}</span>
+      <div v-if="timings[index].progress !== null" class="slot__progress" aria-hidden="true">
+        <span :style="{ width: timings[index].progress + '%' }" />
       </div>
 
-      <div v-if="row.tags.length" class="slot__tags">
-        <span
-          v-for="tag in row.tags"
-          :key="tag"
-          class="rc-tag rc-tag--sm slot__tag"
-          :class="[
-            tagToneClass(tag),
-            { 'is-selected': isSelected(row, tag), 'rc-tag--rare': isRareTag(tag) }
-          ]"
-          :title="isSelected(row, tag) ? chipTitle(tag) + '（已选）' : chipTitle(tag)"
-        >
-          {{ chipLabel(tag) }}
-        </span>
-      </div>
-      <p v-else-if="!row.locked" class="slot__muted">运行公招后显示标签</p>
+      <button
+        v-if="row.bookmark"
+        type="button"
+        class="rc-link slot__pending"
+        :aria-label="`${slotLabel(row.slot)}，${row.bookmark}`"
+        @click="emit('open-pending', row.slot)"
+      >
+        {{ row.bookmark }}
+      </button>
 
-      <footer v-if="row.lastResult || !row.locked" class="slot__foot">
-        <template v-if="row.lastResult">
-          <span class="rc-kicker slot__foot-kicker">最近获得的干员</span>
-          <div class="slot__result">
+      <details
+        v-if="row.tags.length || row.lastResult || row.poolAnalysis || row.durationText"
+        class="slot__details"
+      >
+        <summary :aria-label="`${slotLabel(row.slot)}的招募详情`">招募详情</summary>
+        <div class="slot__detail-body">
+          <p v-if="row.durationText">
+            招募时长 {{ row.durationText
+            }}<template v-if="row.rawState === 'recruiting'">，可用 1 张加急许可完成</template>
+          </p>
+          <div v-if="row.tags.length" class="slot__tags" aria-label="观察到的公招标签">
             <span
-              class="rc-avatar slot__avatar"
-              :style="{ '--rc-star-tone': starColor(row.lastResult.stars) }"
-              :title="resultTitle(row.lastResult)"
+              v-for="tag in row.tags"
+              :key="tag"
+              class="slot__tag"
+              :class="{ 'is-selected': row.selectedTags.includes(tag) }"
+              :title="isRareTag(tag) ? tag + '（稀有标签）' : tag"
             >
-              <img
-                v-if="!avatarFailed(row.lastResult)"
-                :src="avatarUrl(row.lastResult.name)"
-                alt=""
-                loading="lazy"
-                @error="markAvatarFailed(row.lastResult)"
-              />
-              <span v-else class="rc-avatar__fallback">{{ initialOf(row.lastResult) }}</span>
+              <template v-if="row.selectedTags.includes(tag)">✓ </template>{{ tag }}
             </span>
-            <span class="slot__result-name">{{ row.lastResult.name }}</span>
-            <span class="slot__result-stars" :style="{ color: starColor(row.lastResult.stars) }">{{
-              starsText(row.lastResult.stars)
-            }}</span>
           </div>
-        </template>
-        <p v-else class="slot__muted">最近获得的干员未记录</p>
-      </footer>
+          <div v-if="row.poolAnalysis" class="slot__pool">
+            <strong>{{ row.poolAnalysis.badge }}</strong>
+            <p>{{ row.poolAnalysis.note }}</p>
+            <ul v-if="row.poolAnalysis.candidates.length" aria-label="保底星级的候选干员">
+              <li v-for="candidate in row.poolAnalysis.candidates" :key="candidate.charId">
+                {{ candidate.name }}<span v-if="candidate.unowned">（未持有）</span
+                ><span v-else-if="candidate.fullPotential">（满潜）</span>
+              </li>
+              <li v-if="row.poolAnalysis.extraCount">另有 {{ row.poolAnalysis.extraCount }} 位</li>
+            </ul>
+          </div>
+          <button
+            v-if="row.tags.length"
+            type="button"
+            class="rc-link"
+            :aria-label="`将${slotLabel(row.slot)}的标签带入公招计算`"
+            @click="emit('simulate-tags', { slot: row.slot, tags: row.tags })"
+          >
+            计算标签组合
+          </button>
+          <p v-if="row.lastResult" class="slot__last">
+            上次聘用
+            <img
+              v-if="!imageBroken(row.lastResult.name)"
+              :src="avatarUrl(row.lastResult.name)"
+              alt=""
+              loading="lazy"
+              @error="markBroken(row.lastResult.name)"
+            />
+            <strong>{{ row.lastResult.name }}</strong>
+            <span v-if="row.lastResult.stars">{{ row.lastResult.stars }}★</span>
+          </p>
+        </div>
+      </details>
     </article>
   </div>
 </template>
 
 <style scoped>
-.slot {
+.board {
+  container-type: inline-size;
   display: grid;
-  grid-template-columns: minmax(110px, 0.85fr) minmax(130px, 1fr) minmax(200px, 1.6fr) minmax(
-      140px,
-      1fr
-    );
-  align-items: center;
-  gap: 8px 16px;
-  padding: 14px 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
 
-.slot + .slot {
-  border-top: 1px solid var(--rc-line-soft);
-}
-
-.board__labels {
-  padding: 10px 0 8px;
-  color: var(--rc-muted);
-  font-size: 12px;
-}
-
-.slot__bookmark {
-  color: var(--rc-accent-ink);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.slot__head {
+.slot {
   display: flex;
-  align-items: center;
-  gap: 4px 8px;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  flex-direction: column;
   min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--rc-line);
+  border-radius: var(--rc-r);
+}
+
+.slot__name,
+.slot__meta,
+.slot__details {
+  color: var(--rc-muted);
+  font-size: 13px;
+}
+
+.slot__name,
+.slot__state,
+.slot__detail-body p {
+  margin: 0;
 }
 
 .slot__name {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--rc-ink);
-  white-space: nowrap;
+  font-weight: 500;
 }
 
-.slot__head .rc-pill--live {
-  --rc-pill-tone: var(--gp-accent-ink);
-}
-
-.slot__timer {
+.slot__state {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-.slot__ring {
-  flex: 0 0 auto;
-  width: 31px;
-  height: 31px;
-}
-
-.slot__ring-track {
-  fill: none;
-  stroke: var(--rc-line-soft);
-  stroke-width: 4;
-}
-
-.slot__ring-fill {
-  fill: none;
-  stroke: var(--rc-green);
-  stroke-width: 4;
-  stroke-linecap: round;
-  transition: stroke-dasharray 900ms linear;
-}
-
-.slot__timer-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.slot__countdown {
+  gap: 7px;
+  margin: 6px 0;
   color: var(--rc-ink);
   font-size: 18px;
-  letter-spacing: 0.02em;
+  font-weight: 650;
 }
 
-.slot__timing-note {
+.slot__state::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rc-faint);
+  content: '';
+}
+
+.slot__state.is-recruiting::before {
+  background: var(--rc-green);
+}
+
+.slot__state.is-completed::before {
+  background: var(--rc-amber);
+}
+
+.slot__timing {
   color: var(--rc-ink-2);
-  font-size: 13px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
-.slot__timer-meta {
-  color: var(--rc-muted);
+.slot__meta {
+  margin-top: 2px;
   font-size: 12px;
 }
 
-.slot__tags {
+.slot__progress {
+  width: 100%;
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--rc-surface-2);
+}
+
+.slot__progress span {
+  display: block;
+  height: 100%;
+  background: var(--rc-green);
+}
+
+.slot__pending,
+.slot__details {
+  margin-top: 8px;
+}
+
+.slot__details {
+  width: 100%;
+}
+
+.slot__details summary {
+  width: fit-content;
+  padding: 3px 0;
+  cursor: pointer;
+}
+
+.slot__details summary:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: 2px;
+}
+
+.slot__detail-body {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+  padding-top: 8px;
+  font-size: 13px;
+}
+
+.slot__tags,
+.slot__pool ul,
+.slot__last {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 
 .slot__tag {
-  cursor: default;
-  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--rc-ink-2);
+  background: var(--rc-surface-2);
 }
 
 .slot__tag.is-selected {
-  border-color: var(--rc-accent);
-  background: var(--rc-accent);
-  color: var(--rc-accent-contrast);
+  color: var(--rc-accent-ink);
+  background: var(--rc-accent-soft);
 }
 
-.slot__muted {
-  margin: 0;
-  color: var(--rc-faint);
-  font-size: 12px;
-}
-
-.slot__foot {
-  grid-column: 4;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-
-.slot__foot-kicker {
-  display: none;
-  color: var(--rc-faint);
-  font-size: 12px;
-  letter-spacing: normal;
-}
-
-.slot__result {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.slot__avatar {
-  width: 27px;
-  height: 27px;
-  border: 1px solid var(--rc-line);
-  font-size: 12px;
-}
-
-.slot__result-name {
+.slot__pool strong,
+.slot__last strong {
   color: var(--rc-ink);
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.slot__result-stars {
-  font-size: 12px;
-  letter-spacing: 0.08em;
+.slot__pool ul {
+  gap: 3px 8px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
 }
 
-@media (max-width: 1020px) {
-  .board__labels {
-    display: none;
-  }
+.slot__last img {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+}
 
+@container (max-width: 760px) {
   .slot {
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .slot__foot {
-    grid-column: 2;
-    align-items: flex-end;
-  }
-
-  .slot__foot-kicker {
-    display: block;
+    grid-column: span 2;
   }
 }
 
-@media (max-width: 360px) {
-  .slot__ring {
-    display: none;
+@container (max-width: 480px) {
+  .slot {
+    padding: 12px;
+  }
+}
+
+@container (max-width: 300px) {
+  .slot {
+    grid-column: 1 / -1;
   }
 }
 </style>

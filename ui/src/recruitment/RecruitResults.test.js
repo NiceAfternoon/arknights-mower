@@ -67,6 +67,15 @@ function sampleStats() {
     four_plus_groups: 62,
     five_plus_groups: 37
   }
+  stats.slot_usage = {
+    total: { observed_seconds: 86400, recruiting_seconds: 64800, utilization_rate: 0.75 },
+    slots: [
+      { slot: 1, recruiting_seconds: 18000, utilization_rate: 0.8 },
+      { slot: 2, recruiting_seconds: 18000, utilization_rate: 0.8 },
+      { slot: 3, recruiting_seconds: 16200, utilization_rate: 0.7 },
+      { slot: 4, recruiting_seconds: 12600, utilization_rate: 0.7 }
+    ]
+  }
   stats.rewards = {
     account_bound: true,
     certificates: {
@@ -157,73 +166,54 @@ function renderWithState(props, configure) {
   return renderToString(app).then((html) => ({ html, page, emit }))
 }
 
-describe('招募结果视图', () => {
-  it('组合星级分布、干员列表、保底结果与凭证账本', async () => {
+describe('招募结果与凭证账本视图', () => {
+  it('先展示星级分布、最近聘用和可筛选的干员，再展示保底统计与凭证库存', async () => {
     const html = await render({ stats: sampleStats(), account: sampleAccount() })
-    expect(html).toContain('招募结果')
-    expect(html).toContain('星级分布按收取的干员统计；保底比例按已计算保底星级的标签组统计。')
-    expect(html).toContain('四星以上保底')
-    expect(html).toContain('62 / 115 组')
+    expect(html.indexOf('聘用干员')).toBeLessThan(html.indexOf('保底统计与公招位使用率'))
     expect(html).toContain('星级分布')
-    expect(html).toContain('招到的干员')
-    expect(html).toContain('保底与结果')
+    expect(html).toContain('保底统计与公招位使用率')
+    expect(html).toContain('聘用干员')
     expect(html).toContain('凭证与库存')
 
+    expect(html).toContain('62 / 115 组')
+    expect(html).toContain('75.00%')
     expect(html).toContain('砾')
     expect(html).toContain('能天使')
     expect(html).toContain('白面鸮')
 
     expect(html).toContain('226–304')
     expect(html).toContain('686–752')
-    expect(html).toContain('按招募前已满潜的 18 次招募结果计算')
+    expect(html).toContain('18 次满潜重复')
+    expect(html).toContain('PRTS 公开招募凭证获取标准')
     expect(html).toContain('/depot/')
     expect(html).toContain('Lancet-2')
     expect(html).toContain('满潜')
-
-    expect(html).toContain('高于所选保底')
-    expect(html).toContain('疑似掉标签')
-    expect(html).toContain('可判断 44 次')
-    expect(html).toContain('四星以上掉三星 1 次')
-    expect(html).toContain('保底分布')
-    expect(html).toContain('保底为当时组合的最低星级')
-    expect(html).toContain('9:00 的高级资深干员与资深干员不会被划掉')
-
     expect(html).toContain('绑定账号')
     expect(html).toContain('示例账号 · 渠道 1')
-
-    expect(html).toContain('最近获得的干员')
-    expect(html).toContain('按记录时间倒序')
-    expect(html).toContain('3 号位')
+    expect(html).toContain('最近聘用')
+    expect(html).not.toMatch(/undefined|NaN/)
   })
 
-  it('首屏加载显示骨架而不是假数字', async () => {
-    const html = await render({
+  it('首屏加载显示骨架屏，无记录时提供空态并可切回总览公招位', async () => {
+    const skeleton = await render({
       stats: emptyStatistics(),
       account: sampleAccount(),
       loading: true
     })
-    expect(html).toContain('aria-busy="true"')
-    expect(html).toContain('rc-skeleton')
-    expect(html).not.toContain('星级分布')
-    expect(html).not.toContain('还没有公招记录')
-  })
+    expect(skeleton).toContain('aria-busy="true"')
+    expect(skeleton).toContain('rc-skeleton')
+    expect(skeleton).not.toContain('星级分布')
 
-  it('完全没有记录时给空态与一个去处，不显示假零', async () => {
-    const html = await render({ stats: emptyStatistics(), account: sampleAccount() })
-    expect(html).toContain('还没有公招记录')
-    expect(html).toContain('运行 Mower 后，公招位状态与每次出货会自动记在这里。')
-    expect(html).toMatch(/<button[^>]*>\s*查看公招位\s*<\/button>/)
-    expect(html).not.toContain('href="?view=overview"')
-    expect(html).not.toContain('已收取干员')
-  })
+    const empty = await render({ stats: emptyStatistics(), account: sampleAccount() })
+    expect(empty).toContain('还没有聘用记录')
+    expect(empty).toMatch(/<button[^>]*>\s*查看公招位\s*<\/button>/)
 
-  it('空态的查看公招位入口向页面请求切换视图', async () => {
     const { page, emit } = await renderWithState({ stats: emptyStatistics() }, () => {})
     page.openOverview()
     expect(emit).toHaveBeenCalledWith('switch-view', 'overview')
   })
 
-  it('首次读取失败显示完整错误态，已有数据时保留数据并标注上次读取', async () => {
+  it('首次读取失败显示完整错误态，已有数据时保留旧数据并标注保留上次读取时间', async () => {
     const first = await render({
       stats: emptyStatistics(),
       account: sampleAccount(),
@@ -238,11 +228,11 @@ describe('招募结果视图', () => {
       error: '公招统计读取失败，请重试'
     })
     expect(stale).toContain('role="alert"')
-    expect(stale).toContain('显示上次读取')
+    expect(stale).toContain('保留上次读取')
     expect(stale).toContain('星级分布')
   })
 
-  it('凭证、库存、潜能或保底缺记录时写未记录，不补零', async () => {
+  it('凭证、库存、潜能或保底缺记录时写未记录或缺少样本，不伪造零', async () => {
     const stats = sampleStats()
     stats.rewards = null
     stats.inventory = null
@@ -250,17 +240,14 @@ describe('招募结果视图', () => {
     stats.guarantees = emptyStatistics().guarantees
     stats.outcomes = { ...emptyStatistics().outcomes, results: 72 }
     const html = await render({ stats, account: sampleAccount() })
-    expect(html.match(/未记录/g).length).toBeGreaterThan(8)
-    expect(html).toContain('绑定账号后统计凭证')
-    expect(html).toContain('还没有森空岛快照')
-    expect(html).toContain('还没有保底组合记录')
+    expect(html.match(/未记录/g).length).toBeGreaterThanOrEqual(7)
+    expect(html).toContain('未记录保底组合')
     expect(html).toContain('缺少无保底样本')
-    expect(html).toMatch(/高于所选保底<\/span><strong class="[^"]*"[^>]*>未记录/)
-    expect(html).toContain('扫描仓库后显示库存')
-    expect(html).toContain('公招位出货对比')
+    expect(html).toContain('缺少可判断样本')
+    expect(html).toContain('还没有森空岛干员快照')
   })
 
-  it('星级筛选只影响干员列表，账号写操作交给页面壳', async () => {
+  it('星级与搜索筛选作用于干员列表，账号绑定与解除透传给页面壳', async () => {
     const { html, page, emit } = await renderWithState(
       { stats: sampleStats(), account: sampleAccount() },
       (view) => {
@@ -268,11 +255,9 @@ describe('招募结果视图', () => {
       }
     )
     expect(html).toContain('白面鸮')
-    expect(html.match(/rc-wall__card/g)).toHaveLength(1)
-    expect(html).toContain('1 位 · 按出货次数排序')
-    expect(html).toContain('aria-pressed="true"')
-    expect(html).toContain('5★ 筛选中')
-    expect(html).toContain('清除')
+    expect(html.match(/class="op-tile"/g)).toHaveLength(1)
+    expect(html).toContain('共 1 位干员')
+    expect(html).toContain('清除筛选')
 
     page.bindAccount(ACCOUNT_KEY)
     expect(emit).toHaveBeenCalledWith('bind-account', ACCOUNT_KEY)
@@ -280,13 +265,13 @@ describe('招募结果视图', () => {
     expect(emit).toHaveBeenCalledWith('clear-account')
   })
 
-  it('绑定状态、绑定中与账号错误各有可见反馈', async () => {
+  it('已绑定、绑定中与账号错误均有明确反馈', async () => {
     const bound = sampleAccount()
     bound.binding = { ...bound.accounts[0] }
     const boundHtml = await render({ stats: sampleStats(), account: bound })
-    expect(boundHtml).toContain('已绑定')
+    expect(boundHtml).toContain('已绑定账号')
     expect(boundHtml).toContain('解除绑定')
-    expect(boundHtml).toContain('30 份快照')
+    expect(boundHtml).toContain('30 份潜能快照')
 
     const loadingHtml = await render({
       stats: sampleStats(),
