@@ -46,6 +46,7 @@ export function mowerDormTaskReservations(data:MowerSchedulingData,pending:Mower
   return {names,slots}
  }
  const names=new Set<string>(),slots=new Set<string>(),retainedSlots=new Set<string>()
+ if(!pending.length)return {names,slots}
  for(const task of pending){
   task.urgentRecoveryReservedNames.forEach(name=>names.add(name));task.urgentRecoveryReservedSlots.forEach(slot=>{slots.add(slot);retainedSlots.add(slot)})
   if(!task.retainsExecution)continue
@@ -56,16 +57,17 @@ export function mowerDormTaskReservations(data:MowerSchedulingData,pending:Mower
   })
  }
  // Retained arrangements own the actual occupants and all members of their bindings.
- for(const op of Object.values(data.operators))if(retainedSlots.has(alphaPosition(op.currentRoom,op.currentIndex)))names.add(op.name)
+ if(retainedSlots.size)for(const op of Object.values(data.operators))if(retainedSlots.has(alphaPosition(op.currentRoom,op.currentIndex)))names.add(op.name)
  const groups=new Set([...names].flatMap(name=>{const op=data.operators[name];return op?.multiGroup?op.groupBindings.map(binding=>binding.group):[op?.group]}).filter((group):group is string=>!!group))
  for(const group of groups)data.shiftGroupMembers(group).forEach(name=>names.add(name))
  for(const name of names){const op=data.operators[name];if(op?.currentRoom.startsWith('dorm')&&op.currentIndex>=0)slots.add(alphaPosition(op.currentRoom,op.currentIndex))}
  for(const slot of retainedSlots)if(slot.startsWith('dorm'))slots.add(slot)
  for(const task of pending){
-  const rows=Object.values(task.plan),targets=Object.keys(task.releaseDormTargets())
   // Future ordinary releases are rebuilt from observed beds after a move.
-  if(task.type===T.RELEASE_DORM&&task.timeMicros>data.nowMicros&&!task.retainsExecution&&!task.strictMoodLimit&&!task.productShiftLocked
-   &&rows.length===1&&targets.length>0&&rows.flat().every(name=>name==='Current'||name==='Free')&&targets.length===rows.flat().filter(name=>name==='Free').length)continue
+  if(task.type===T.RELEASE_DORM&&task.timeMicros>data.nowMicros&&!task.retainsExecution&&!task.strictMoodLimit&&!task.productShiftLocked){
+   const rows=Object.values(task.plan),targets=Object.keys(task.releaseDormTargets())
+   if(rows.length===1&&targets.length>0&&rows[0]!.every(name=>name==='Current'||name==='Free')&&targets.length===rows[0]!.filter(name=>name==='Free').length)continue
+  }
   for(const [room,row] of Object.entries(task.plan))row.forEach((name,index)=>{
    if(room.startsWith('dorm')&&name!=='Current')slots.add(alphaPosition(room,index))
    if(!['Current','Free',''].includes(name)&&!(task.type===T.SHIFT_ON&&data.isStandby(name)))names.add(name)

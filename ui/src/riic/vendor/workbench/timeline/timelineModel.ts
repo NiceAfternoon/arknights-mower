@@ -82,6 +82,36 @@ function resolveRoomType(roomId: string, rawType?: string): string {
   return 'manufacture'
 }
 
+// A slot interval only reads its first and last mood values. Keep all status
+// changes, including the instant an operator reaches zero. The raw intervals in
+// the report stay intact for the stability and review computations.
+function timelineEndpoints(rows: ScheduleSimulationReport['segments'], warmup: number) {
+  const endpoints: ScheduleSimulationReport['segments'] = []
+  let first = 0
+  while (first < rows.length) {
+    const start = rows[first]!
+    let end = first
+    if (start.start >= warmup && start.end > start.start && start.morale && Object.isFrozen(start.occupants)) {
+      const ids = Object.keys(start.morale)
+      outer: while (end+1 < rows.length) {
+        const next = rows[end+1]!
+        if (next.start < warmup || next.end <= next.start || !next.morale ||
+          start.occupants !== next.occupants || start.bedOccupants !== next.bedOccupants ||
+          Object.keys(next.morale).length !== ids.length) break
+        for (const id of ids) {
+          const value = next.morale[id]
+          if (value === undefined || start.morale[id] === undefined || (value <= 0) !== (start.morale[id]! <= 0)) break outer
+        }
+        end++
+      }
+    }
+    endpoints.push(start)
+    if (end > first) endpoints.push(rows[end]!)
+    first = end+1
+  }
+  return endpoints
+}
+
 /**
  * Builds a structured, merged timeline dataset from a simulation report.
  * Merges contiguous raw segments with identical occupancy into coherent intervals.
@@ -91,7 +121,7 @@ export function buildTimelineData(report: ScheduleSimulationReport): TimelineDat
   const observedHours = report.observedHours || (report.assumptions?.sampleHours ?? 24)
   const totalHours = observedHours
 
-  const segments = report.segments ?? []
+  const segments = timelineEndpoints(report.segments ?? [], warmupHours)
   const schedule = report.inputs?.schedule
 
   // 1. Gather all rooms and their slot configurations

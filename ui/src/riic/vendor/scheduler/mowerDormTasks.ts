@@ -4,7 +4,7 @@ import {commitMowerGroupShifts,mowerArrangementGroupTransitions,mowerRestingBind
 import {MOWER_TASK_TYPES as T,MowerTask,toMowerMicros,isMowerRunOrderTask,type MowerTaskPlan} from './mowerTaskQueue'
 import type {MowerDormState,MowerSchedulingData} from './mowerSchedulingData'
 import type {MowerTaskSchedulingOptions} from './mowerTaskScheduling'
-import {projectMowerArrangements} from './mowerObservations'
+import {projectMowerDormPlanning} from './mowerObservations'
 import {alphaPosition,alphaRebalanceClosingDorms} from './mowerAlphaDorm'
 export interface MowerDormBatch {timeMicros:number;dorms:MowerDormState[];restInFull:boolean|null}
 export type MowerReturnTargets=Record<string,[string,number]>
@@ -65,7 +65,7 @@ export function mowerAfterPendingArrangements(plan:MowerTaskPlan,pending:MowerTa
 }
 function generateAlphaDormTasks(batches:MowerDormBatch[],data:MowerSchedulingData,existing:MowerReturnTargets,pending:MowerTask[]):MowerTask[] {
  if(!batches.length)return []
- const shadow=projectMowerArrangements(data,[]),ordered=batches.map(b=>({...b,dorms:b.dorms.map(d=>({...d,position:[...d.position] as [string,number]}))})).sort((a,b)=>a.timeMicros-b.timeMicros)
+ const shadow=projectMowerDormPlanning(data),ordered=batches.map(b=>({...b,dorms:b.dorms.map(d=>({...d,position:[...d.position] as [string,number]}))})).sort((a,b)=>a.timeMicros-b.timeMicros)
  const result:MowerTask[]=[],planned=new Set<string>(),now=data.nowMicros
  const releasePositions=new Map(data.dorms.filter(b=>b.name).map(b=>[b.name,b.position]))
  const add=(plan:MowerTaskPlan,type:typeof T.SHIFT_ON,time:number,metadata='')=>{const task=new MowerTask({plan,type,metadata});task.timeMicros=time;result.push(task)}

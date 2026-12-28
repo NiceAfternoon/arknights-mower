@@ -1,3 +1,4 @@
+import { packIncomeResult } from './incomeTransfer'
 import { incomeManufacturingCosts } from './incomeManufacturingCosts'
 import { runCalculationBridge } from './vendor/workbench/calculationBridge'
 import { incomeRequest } from './income'
@@ -18,28 +19,35 @@ import {
   schedulingSync
 } from './vendor/source.json'
 
-export function calculateIncome(plan, settings, onProgress) {
+export function calculateIncome(plan, settings, onProgress, transferSegments = false) {
   const { workspace, options } = incomeRequest(plan, settings)
+  if (transferSegments) options.simulationOptions.shareSegmentPositions = true
   const recruitment = createRecruitmentObservation(settings.warmupDays * 24)
   const dormRecovery = createDormRecoveryObservation(settings.warmupDays * 24)
   const clues = createClueObservation(
     settings.warmupDays * 24,
     options.simulationOptions.operatorInventory
   )
-  options.simulationOptions.observeInterval = (config, start, end, workHours) => {
+  options.simulationOptions.observeInterval = (config, start, end, workHours, evaluation) => {
     recruitment.observe(config, start, end)
     clues.observe(config, start, end, workHours)
-    dormRecovery.observe(config, start, end)
+    dormRecovery.observe(config, start, end, evaluation)
   }
-  const result = runCalculationBridge(workspace, options, (p) =>
-    onProgress?.({
-      label: `${p.phase === 'warmup' ? '预热' : '统计'} ${(p.phase === 'warmup'
-        ? p.elapsedHours
-        : p.elapsedHours - p.warmupHours
-      ).toFixed(1)} / ${p.phase === 'warmup' ? p.warmupHours : p.totalHours - p.warmupHours} 小时`,
-      fraction: Math.min(0.99, p.elapsedHours / p.totalHours),
-      activity: p.activity
-    })
+  const result = runCalculationBridge(
+    workspace,
+    options,
+    (p) =>
+      onProgress?.({
+        label: `${p.phase === 'warmup' ? '预热' : '统计'} ${(p.phase === 'warmup'
+          ? p.elapsedHours
+          : p.elapsedHours - p.warmupHours
+        ).toFixed(
+          1
+        )} / ${p.phase === 'warmup' ? p.warmupHours : p.totalHours - p.warmupHours} 小时`,
+        fraction: Math.min(0.99, p.elapsedHours / p.totalHours),
+        activity: p.activity
+      }),
+    'summary'
   )
   const simulation = result.simulationReport
   const diagnostics = [...(result.validation?.issues ?? []), ...(simulation?.diagnostics ?? [])]
@@ -132,10 +140,14 @@ if (typeof self !== 'undefined' && typeof document === 'undefined') {
   self.onmessage = ({ data }) => {
     try {
       self.postMessage({ type: 'progress', progress: { label: '正在准备排班数据', fraction: 0 } })
-      const result = calculateIncome(data.plan, data.settings, (progress) =>
-        self.postMessage({ type: 'progress', progress })
+      const result = calculateIncome(
+        data.plan,
+        data.settings,
+        (progress) => self.postMessage({ type: 'progress', progress }),
+        data.transferSegments
       )
-      self.postMessage({ type: 'complete', result })
+      const transfers = data.transferSegments ? packIncomeResult(result) : []
+      self.postMessage({ type: 'complete', result }, transfers)
     } catch (error) {
       self.postMessage({ type: 'error', error: error.message || String(error) })
     }

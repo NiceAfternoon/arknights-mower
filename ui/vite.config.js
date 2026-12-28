@@ -11,6 +11,7 @@ import vueJsx from '@vitejs/plugin-vue-jsx'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
+import { incomeEntry } from './scripts/incomeEntry.js'
 import { relayBuildMetadata } from './scripts/relayBuild.js'
 import { incrementalPublicAssets } from './scripts/publicAssets.js'
 import { mockPreview } from './preview/vite-plugin.js'
@@ -81,6 +82,10 @@ export default defineConfig(({ command, mode }) => ({
   ],
   resolve: {
     alias: [
+      {
+        find: 'virtual:mower-income',
+        replacement: incomeEntry(fileURLToPath(new URL('..', import.meta.url)), command, mode)
+      },
       { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
       // vuedraggable 4.1.0 的默认入口是 UMD；使用随包发布的 ESM 源码，减少兼容代码。
       // 升级该依赖时需重新核对源码入口及两处排序组件的拖动行为。

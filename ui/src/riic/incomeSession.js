@@ -1,4 +1,5 @@
 import { createCalculationBottleneckTracker } from './vendor/workbench/calculationBottlenecks'
+import { restoreIncomeResult } from './incomeTransfer'
 import { incomeSeed } from './income'
 
 // A run owns its worker and observations; completed results keep their input snapshot.
@@ -43,9 +44,15 @@ export function createIncomeSession({ createWorker, update, now = () => performa
           if (data.type === 'progress') {
             tracker.observe(data.progress, elapsed())
             update({ progress: data.progress })
-          } else if (data.type === 'complete')
+          } else if (data.type === 'complete') {
+            try {
+              restoreIncomeResult(data.result)
+            } catch (error) {
+              finish('failed', null, error.message)
+              return
+            }
             finish(data.result.success ? 'completed' : 'failed', data.result, data.result.error)
-          else if (data.type === 'error') finish('failed', null, data.error)
+          } else if (data.type === 'error') finish('failed', null, data.error)
         }
         current.onerror = (e) => {
           if (worker === current) finish('failed', null, e.message || '后台演算失败')
@@ -53,7 +60,7 @@ export function createIncomeSession({ createWorker, update, now = () => performa
         current.onmessageerror = () => {
           if (worker === current) finish('failed', null, '演算结果传输失败')
         }
-        current.postMessage(input)
+        current.postMessage({ ...input, transferSegments: true })
       } catch (error) {
         finish('failed', null, error.message || String(error))
       }

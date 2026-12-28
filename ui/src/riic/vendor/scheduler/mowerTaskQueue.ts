@@ -64,6 +64,7 @@ export class MowerTask {
  coordinationRequestNames:string[]=[]
  coordinationCompletedRequestNames:string[]=[]
  coordinationAdmissionPlan?:MowerTaskPlan
+ exhaustDormProposal?:{plan:string;origins:string[];members:string[];sleepers:string[]}
  urgentRecoveryRequestNames:string[]=[]
  urgentRecoverySupportNames:string[]=[]
  urgentRecoveryReservedNames:string[]=[]
@@ -105,6 +106,7 @@ export function isMowerRunOrderTask(task:MowerTask):boolean {return task.type===
 export interface MowerTaskQuery {time?:number;type?:MowerTaskType;comparison?:'<'|'='|'>';metadata?:string;ignoreRunOrders?:boolean}
 export class MowerTaskQueue {
  tasks:MowerTask[]=[]
+ unmovedReleases?:{name:string;room:string;index:number;actual:string;slot:number;recovered:number}[]
  /** The no-run-order default scheduling path uses stable time sorting, not type priority. */
  sort():void {this.tasks.sort((a,b)=>Number(!!a.executionFailure)-Number(!!b.executionFailure)||a.timeMicros-b.timeMicros)}
  find(query:MowerTaskQuery={}):MowerTask|undefined {

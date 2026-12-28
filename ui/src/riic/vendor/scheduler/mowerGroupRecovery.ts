@@ -25,6 +25,11 @@ export function mowerObservedRecoveryDeadline(data:MowerSchedulingData,op:MowerO
 export function mowerGroupRecoveryWorkers(data:MowerSchedulingData,group:string):MowerOperatorState[]{
  return data.shiftGroupMembers(group).map(name=>data.operators[name]!).filter(op=>op.isHigh()&&!op.room.startsWith('dorm')&&!op.workaholic&&!op.independentRest&&(!op.shiftGroup||op.group===group)&&!data.canStandby(op)&&(op.isResting()||!op.currentRoom))
 }
+/** The gap rule can only add workers to the explicit full-rest set. A recall
+ * checks explicit members alone, so it never needs to update group deadlines. */
+export function mowerGroupAwaitingFullRest(data:MowerSchedulingData,group:string,options?:MowerTaskSchedulingOptions):boolean {
+ return !!group&&mowerGroupRecoveryWorkers(data,group).some(op=>op.restInFull&&!mowerRecoveryReady(data,op,options))
+}
 function completedAt(data:MowerSchedulingData,op:MowerOperatorState):number|undefined {
  if(mowerRecoveryMoodComplete(data,op)||!op.currentRoom&&!op.moodIsPrediction&&data.restMoodComplete(op.name))return data.nowMicros
  return mowerObservedRecoveryDeadline(data,op)

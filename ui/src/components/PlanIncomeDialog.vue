@@ -16,6 +16,7 @@ import {
   clearIncomePreferences
 } from '@/riic/incomePreferences'
 import { incomeAlgorithms, incomeAlgorithmLabel, incomeSettingsUrl } from '@/utils/incomeSettings'
+import { dialogIncomeWorker, hasIncomeWasm } from '@/riic/dialogIncomeWorker'
 import { createIncomeSession } from '@/riic/incomeSession'
 import { revalueIncome } from '@/riic/incomeValuation'
 import { loadIncomeArchive, saveIncomeArchive } from '@/riic/incomeArchive'
@@ -273,9 +274,16 @@ const weights = [
 const timer = setInterval(() => {
   if (state.running) seconds.value = Math.floor((performance.now() - started) / 1000)
 }, 1000)
+const forceTS = ref(false)
 const session = createIncomeSession({
   createWorker: () =>
-    new Worker(new URL('../riic/incomeWorker.js', import.meta.url), { type: 'module' }),
+    dialogIncomeWorker(
+      () => new Worker(new URL('../riic/incomeWorker.js', import.meta.url), { type: 'module' }),
+      (engine) => {
+        progressLog.value = [...progressLog.value.slice(-199), '引擎 · ' + engine]
+      },
+      forceTS.value
+    ),
   update(patch) {
     const displayed = { ...patch }
     if (lastCompleted && !patch.result?.success) {
@@ -583,7 +591,12 @@ onBeforeUnmount(() => {
     </p>
     <template v-if="snapshot || state.result?.success">
       <div v-if="state.running" class="notice" role="status" aria-live="polite">
-        <n-progress type="line" :percentage="Math.floor((state.progress?.fraction ?? 0) * 100)" />
+        <n-progress
+          v-if="state.progress?.fraction != null"
+          type="line"
+          :percentage="Math.floor(state.progress.fraction * 100)"
+        />
+        <n-spin v-else size="small" />
         <p>{{ state.progress?.label || '正在准备演算' }} · 已用 {{ seconds }} 秒</p>
         <n-alert v-if="silent || state.progress?.activity?.status === 'slow'" type="warning">{{
           state.progress?.activity?.status === 'slow'
@@ -1435,6 +1448,12 @@ onBeforeUnmount(() => {
           "
           @click="exportImage"
           >{{ exported ? '再次导出收益图' : '导出收益图' }}</n-button
+        >
+        <n-checkbox
+          v-if="hasIncomeWasm && snapshot"
+          v-model:checked="forceTS"
+          :disabled="state.running || submitting || validating"
+          >使用 TypeScript 兼容模式</n-checkbox
         >
         <n-button
           type="primary"
