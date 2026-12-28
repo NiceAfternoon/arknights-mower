@@ -6,7 +6,7 @@ use super::{
 use crate::{arrangement::OpSet, model::*};
 use std::borrow::Cow;
 
-fn origins<'a>(d: &Data, t: &'a Task) -> Cow<'a, [Op]> {
+pub(super) fn origins<'a>(d: &Data, t: &'a Task) -> Cow<'a, [Op]> {
     if !t.requests.is_empty() {
         Cow::Borrowed(&t.requests)
     } else if t.kind == T::Exhaust {

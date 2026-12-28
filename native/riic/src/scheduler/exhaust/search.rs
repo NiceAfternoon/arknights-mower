@@ -176,16 +176,12 @@ impl<'a> Search<'a> {
                 .bindings
                 .iter()
                 .any(|b| self.changes.contains(&b.group));
-        let g = d.group(id);
         self.required.contains(id) && !follows
             || self.protected.contains(id)
             || self.options.slots & (1 << worker.home) != 0
             || d.claims.busy.contains(id)
-            || (worker.rest_full || worker.limit && d.working(id)) && !recovery::ready(d, id)
-            || d.resting(id)
-                && (coord::held(d, g)
-                    || d.claims.supporters.contains_key(&id)
-                    || coord::awaiting_full(d, g))
+            || d.claims.supporters.contains_key(&id)
+            || !coord::recall_ready(d, id)
     }
 
     fn returning(d: &Data, plan: &Arrangement) -> Vec<Op> {

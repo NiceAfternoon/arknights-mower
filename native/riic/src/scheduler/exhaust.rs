@@ -5,7 +5,7 @@ use super::{
     data::{Data, Transitions},
     dorm,
     ordinary::{self, Options},
-    recovery, shared,
+    shared,
     task::{T, Task},
 };
 use crate::{

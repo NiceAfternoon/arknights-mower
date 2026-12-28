@@ -18,7 +18,7 @@ mod forecast;
 mod reservations;
 #[cfg(test)]
 mod tests;
-pub use forecast::{awaiting_full, can_sustain, mood_admissible};
+pub use forecast::{can_sustain, mood_admissible, recall_ready};
 pub use requests::forced as forced_work;
 pub(crate) use reservations::reserved_by;
 pub use reservations::{forced_covers, pending_supporters, reservations, urgent_blocked};

@@ -175,6 +175,83 @@ pub fn resting(d: &mut Data, q: &mut Vec<Task>, o: &Options) -> Result<Arrangeme
     plan_rest(d, q, o, false)
 }
 
+/// A pending exhaust may become feasible in the return preview. Do not
+/// spend its only available cover on an incidental ordinary departure.
+/// Both trials include bed admission and leave the live state untouched.
+fn protect_due_exhaust(d: &Data, tasks: &[Task], o: &mut Options) {
+    for t in tasks {
+        if t.kind != T::Exhaust
+            || t.coordination
+            || !t.dependency_wait
+            || t.time > d.now
+            || !t.plan.is_empty()
+        {
+            continue;
+        }
+        let origins = super::urgent::origins(d, t);
+        if origins.is_empty()
+            || !origins
+                .iter()
+                .all(|&id| d.has(id) && d.spec(id).exhaust && d.working(id))
+        {
+            continue;
+        }
+        let mut members = Vec::new();
+        for &id in origins.iter() {
+            let group = d.group(id);
+            let unit = if group == 0 {
+                std::slice::from_ref(&id)
+            } else {
+                &d.rules.members[group][..]
+            };
+            for &member in unit {
+                if !members.contains(&member) {
+                    members.push(member);
+                }
+            }
+        }
+        if pending_departure(d, tasks, &members, &origins)
+            || tasks
+                .iter()
+                .any(|s| s.exhaust_support && s.requests.iter().any(|id| members.contains(id)))
+        {
+            continue;
+        }
+        let trial = |names| {
+            let mut state = d.project(&[], &Transitions::new());
+            let mut covers = Vec::new();
+            let ok = get_resting_plan(
+                &mut state,
+                &members,
+                &mut covers,
+                &mut Arrangement::default(),
+                &Options {
+                    names,
+                    request_names: Some(&origins),
+                    tasks: Some(tasks),
+                    on_blocked: None,
+                    ..*o
+                },
+            );
+            ok.then_some(covers)
+        };
+        let mut reserved = o.names;
+        if let Some(covers) = trial(o.names) {
+            for cover in covers {
+                if d.working(cover) {
+                    continue;
+                }
+                let mut without = o.names;
+                without.insert(cover);
+                if trial(without).is_none() {
+                    reserved.insert(cover);
+                }
+            }
+        }
+        o.names = reserved;
+    }
+}
+
 fn plan_rest(
     d: &mut Data,
     q: &mut Vec<Task>,
@@ -194,6 +271,9 @@ fn plan_rest(
     if !metadata_current {
         metadata::plan(d, q)?;
     }
+    let mut options = *o;
+    protect_due_exhaust(d, q, &mut options);
+    let o = &options;
     let exhausted = exhaust_groups(d);
     ranked.retain(|&mut (id, m)| policy::eligible(d, id, m, o, exhausted, false));
     if ranked.is_empty() {

@@ -6,8 +6,29 @@ use crate::{
     skills::Rates,
 };
 
-pub fn awaiting_full(d: &Data, g: Group) -> bool {
-    g != 0 && recovery::worker_ids(d, g).any(|id| d.spec(id).rest_full && !recovery::ready(d, id))
+/// Calculated recalls need current mood evidence. The dorm operation
+/// allowance still applies to scheduled returns and non-calculated recalls.
+pub fn recall_ready(d: &Data, id: Op) -> bool {
+    if !d.has(id) {
+        return false;
+    }
+    let calculated = d.predictive();
+    let ready = |worker| {
+        if calculated {
+            recovery::mood_complete(d, worker)
+        } else {
+            recovery::ready(d, worker)
+        }
+    };
+    let s = d.spec(id);
+    if (s.rest_full || s.limit && (calculated || d.working(id))) && !ready(id) {
+        return false;
+    }
+    let g = d.group(id);
+    if d.resting(id) && held(d, g) {
+        return false;
+    }
+    g == 0 || recovery::worker_ids(d, g).all(|n| !d.spec(n).rest_full || ready(n))
 }
 
 pub fn mood_admissible(d: &Data, recalled: OpSet, candidates: &[Op], request: &[Op]) -> bool {
@@ -192,18 +213,8 @@ pub fn can_sustain(
     {
         return false;
     }
-    for id in recalled.ids() {
-        if !original.has(id) {
-            continue;
-        }
-        let s = original.spec(id);
-        if (s.rest_full || s.limit && original.working(id)) && !recovery::ready(original, id) {
-            return false;
-        }
-        let g = original.group(id);
-        if original.resting(id) && (held(original, g) || awaiting_full(original, g)) {
-            return false;
-        }
+    if recalled.ids().any(|id| !recall_ready(original, id)) {
+        return false;
     }
     if o.urgent {
         return true;

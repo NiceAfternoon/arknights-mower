@@ -164,6 +164,36 @@ export function planMowerOrdinarySupportAdmission(data:MowerSchedulingData,names
  const reorder=mowerTryReorder(projected,plan,options);if(reorder)Object.assign(plan,reorder)
  return Object.keys(plan).length?plan:undefined
 }
+/** A return can release the sole cover of a pending exhaust request.
+ * Try the full departure, including beds, before and without each available
+ * cover. The ordinary pass alone sees these reservations. */
+function protectDueExhaust(data:MowerSchedulingData,tasks:MowerTask[],options:MowerRestingOptions):MowerRestingOptions {
+ if(!data.alpha)return options
+ for(const task of tasks){
+  if(task.type!==T.EXHAUST_OFF||task.ordinaryCoordination||!task.coordinationDependencyWait||task.timeMicros>data.nowMicros||Object.keys(task.plan).length)continue
+  const origins=task.coordinationRequestNames.length?task.coordinationRequestNames:task.metadata.split(',')
+  if(!origins.every(name=>{const op=data.operators[name];return op?.exhaustRequire&&op.currentRoom&&!op.isResting()}))continue
+  const members=[...new Set(origins.flatMap(name=>{const op=data.operators[name]!;return op.group?data.shiftGroupMembers(op.group):[name]}))]
+  if(mowerPendingExhaustDeparture(data,tasks,members,origins)||tasks.some(t=>t.exhaustSupport&&t.coordinationRequestNames.some(n=>members.includes(n))))continue
+  const trial=(reservedNames=options.reservedNames)=>{
+   const state=projectMowerArrangements(data,[]),covers:string[]=[]
+   const ok=mowerGetRestingPlan(state,[...members],covers,{},{
+    ...options,requestNames:origins,dormAdmissions:new Map(),tasks,onBlocked:undefined,reservedNames,
+    isDormReplacement:name=>{const op=state.operators[name];return !!op&&op.currentRoom.startsWith('dorm')&&state.dormReplacementForSlot(name,op.currentRoom,op.currentIndex)}
+   })
+   return ok?covers:undefined
+  }
+  const names=new Set(options.reservedNames)
+  for(const cover of trial()??[]){
+   const op=data.operators[cover]!
+   if(op.currentRoom&&!op.isResting())continue
+   if(!trial(new Set([...options.reservedNames??[],cover])))names.add(cover)
+  }
+  options={...options,reservedNames:names}
+ }
+ return options
+}
+
 function resting(data:MowerSchedulingData,queue:MowerTaskQueue,options:MowerRestingOptions,metadataPrepared:boolean):MowerTaskPlan {
  options={...options,dormAdmissions:new Map()}
  if(data.policy.experimentalDormLogic)throw new Error('Experimental ordinary resting requires its source port')
@@ -171,6 +201,7 @@ function resting(data:MowerSchedulingData,queue:MowerTaskQueue,options:MowerRest
  const total=Object.values(data.operators).filter(op=>(op.isHigh()||!data.alpha&&!op.currentRoom&&!op.room)&&!op.room.startsWith('dorm')&&!(op.group&&data.canStandby(op))).sort((a,b)=>data.alpha?0:a.currentMood(data.nowMicros)-b.currentMood(data.nowMicros))
  total.sort((a,b)=>Number(moods.get(a.name)===undefined)-Number(moods.get(b.name)===undefined)||((moods.get(a.name)??0)-a.lowerLimit)-((moods.get(b.name)??0)-b.lowerLimit))
  if(!metadataPrepared)planMowerMetadata(data,queue,options.dependencyReturn)
+ options=protectDueExhaust(data,queue.tasks,options)
  const current=mowerActiveHighRestingCount(data),effective=data.dorms.filter(b=>data.effectiveFreeSlot(b)).length
  const ideal=mowerAverageMood(data)>data.policy.restingThreshold*data.policy.rescueThreshold?Math.min(4,effective):effective
  const ordinaryRequests:string[]=[],replacements:string[]=[],plan:MowerTaskPlan={},used=new Set<number>(),attempted=new Set<string>();let highDone=false

@@ -1,8 +1,7 @@
 // Mower alpha b2d9ac8 exhaust_replacement.plan_exhaust_support (MIT).
-import {mowerForcedWorkGroups,mowerForcedGroupCoverReservations,mowerHeldRestGroups} from './mowerBackupGroupTasks'
+import {mowerForcedWorkGroups,mowerForcedGroupCoverReservations} from './mowerBackupGroupTasks'
 import {mowerUrgentRecallBlocked} from './mowerUrgentRecovery'
-import {planMowerReplacementHandoff,mowerRecallCanSustain,mowerRecallMoodAdmissible,mowerCoordinationPrimaryReplacement,mowerReplacementRecallOwner} from './mowerReplacementCoordination'
-import {mowerGroupAwaitingFullRest,mowerRecoveryReady} from './mowerGroupRecovery'
+import {planMowerReplacementHandoff,mowerRecallCanSustain,mowerRecallMoodAdmissible,mowerRecallRecoveryReady,mowerCoordinationPrimaryReplacement,mowerReplacementRecallOwner} from './mowerReplacementCoordination'
 import type {MowerSchedulingData} from './mowerSchedulingData'
 import {mowerReplacementCandidates,MowerOperatorState} from './mowerOperatorState'
 import {projectMowerArrangements} from './mowerObservations'
@@ -99,14 +98,7 @@ function planMowerAlphaExhaustAttempt(original:MowerSchedulingData,candidates:st
   return !!op&&(!forced.names.has(name)||op.currentRoom===target.room&&op.currentIndex===target.index)&&(!op.isHigh()||sameGroup)&&!protectedNames.has(name)&&!options.reservedSlots?.has(op.currentRoom+'\0'+op.currentIndex)&&!selected.has(name)&&(!required.has(name)||sameGroup)&&!state.excludedCandidates.has(name)&&(op.currentRoom===target.room&&op.currentIndex===target.index||!state.dormReplacementForSlot(name,op.currentRoom,op.currentIndex))&&(target.room.startsWith('dorm')||!state.replacementExhausted(name,target))&&!options.isMasteryBusy?.(name)
  }
  const available=(state:MowerSchedulingData,name:string,target:MowerOperatorState)=>{const op=state.operators[name];return !!op&&eligible(state,name,target)&&(!op.currentRoom||op.isResting()||op.currentRoom===target.room&&op.currentIndex===target.index||required.has(name)&&mowerCoordinationPrimaryReplacement(state,target,name,required,options.requestNames)&&op.currentRoom===op.room&&op.currentIndex===op.index)}
- const protectedRest=(state:MowerSchedulingData,name:string)=>{
-  const op=state.operators[name]!
-  if((op.restInFull||op.restMoodLimit&&!!op.currentRoom&&!op.isResting())&&!mowerRecoveryReady(state,op,options.priorityScheduling))return true
-  if(!op.isResting())return false
-  if(mowerHeldRestGroups(state,true).has(op.group))return true
-  if(name in state.urgentRecoverySupporters)return true
-  return mowerGroupAwaitingFullRest(state,op.group,options.priorityScheduling)
- }
+ const protectedRest=(state:MowerSchedulingData,name:string)=>name in state.urgentRecoverySupporters||!mowerRecallRecoveryReady(state,state.operators[name]!,options)
  const recall=(state:MowerSchedulingData,previous:MowerTaskPlan,names:string[]):[MowerTaskPlan,MowerSchedulingData]|undefined=>{
   if(mowerUrgentRecallBlocked(original,candidates,options.urgentRecoveryPendingSupporters))return
   const members=new Set(names.flatMap(name=>{const op=state.operators[name]!;return op.group?state.shiftGroupMembers(op.group):[name]}))

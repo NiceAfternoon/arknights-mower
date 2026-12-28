@@ -3,7 +3,7 @@ import {mowerForcedGroupCoverReservations,mowerHeldRestGroups} from './mowerBack
 import {mowerDormCandidateMood} from './mowerSchedulingMood'
 import {mowerReservationOwners,mowerUrgentRecallBlocked} from './mowerUrgentRecovery'
 import {alphaPosition,mowerMatchReplacements} from './mowerAlphaDorm'
-import {mowerGroupAwaitingFullRest,mowerRecoveryReady} from './mowerGroupRecovery'
+import {mowerGroupRecoveryWorkers,mowerRecoveryMoodComplete,mowerRecoveryReady} from './mowerGroupRecovery'
 import {hasObservedFullMood,mowerReplacementCandidates,rescueMoodThreshold,MowerOperatorState} from './mowerOperatorState'
 import {projectMowerArrangements} from './mowerObservations'
 import type {MowerRestingOptions} from './mowerOrdinaryPlanning'
@@ -198,15 +198,20 @@ function materializeCoordinationMoods(original:MowerSchedulingData,shadow:MowerS
  }
  return true
 }
+/** The first confirmation checks current calculated mood, including personal caps. */
+export function mowerRecallRecoveryReady(data:MowerSchedulingData,op:MowerOperatorState,options:MowerRestingOptions):boolean {
+ const calculated=data.policy.predictiveMoodControl
+ const ready=(worker:MowerOperatorState)=>calculated?mowerRecoveryMoodComplete(data,worker):mowerRecoveryReady(data,worker,options.priorityScheduling)
+ if((op.restInFull||op.restMoodLimit&&(calculated||!!op.currentRoom&&!op.isResting()))&&!ready(op))return false
+ if(op.isResting()&&mowerHeldRestGroups(data,true).has(op.group))return false
+ return !op.group||mowerGroupRecoveryWorkers(data,op.group).every(worker=>!worker.restInFull||ready(worker))
+}
 /** Keep dependent workers above their floors until the requesting units can legally return. */
 export function mowerRecallCanSustain(original:MowerSchedulingData,admitted:MowerSchedulingData,recalled:ReadonlySet<string>,candidates:readonly string[],options:MowerRestingOptions):boolean {
  if(recalled.size&&(mowerUrgentRecallBlocked(original,candidates,options.urgentRecoveryPendingSupporters)||[...recalled].some(name=>name in original.urgentRecoverySupporters)))return false
  for(const name of recalled){
   const op=original.operators[name]
-  if(op&&(op.restInFull||op.restMoodLimit&&!!op.currentRoom&&!op.isResting())&&!mowerRecoveryReady(original,op,options.priorityScheduling))return false
-  if(!op||!op.isResting())continue
-  if(mowerHeldRestGroups(original,true).has(op.group))return false
-  if(mowerGroupAwaitingFullRest(original,op.group,options.priorityScheduling))return false
+  if(!op||!mowerRecallRecoveryReady(original,op,options))return false
  }
  if(options.urgentExhaust)return true
  if(!mowerRecallMoodAdmissible(original,recalled,candidates,options.requestNames))return false
