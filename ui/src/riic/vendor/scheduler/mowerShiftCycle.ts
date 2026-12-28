@@ -155,7 +155,14 @@ export function prepareMowerShiftBackup(data:MowerSchedulingData,task:MowerTask,
    for(const [condition,active] of conditions.entries())if(active&&!original[condition]&&model.conditionObservationNames?.[condition]?.length){
     const specified=model.explicitTasks?.[condition]??{}
     const explicit=Object.fromEntries(Object.entries(specified).map(([room,row])=>[room,row.map((name,index)=>entry[room]?.[index]===name?name:'Current')]))
-    if(Object.entries(mowerArrangementGroupTransitions(simulation,explicit)).some(([group,resting])=>resting&&returning.has(group))){
+    // A standalone primary has no group transition. A newly selected,
+    // observable backup may nevertheless keep its physical substitute in place.
+    const retainedCover=task.type===T.SHIFT_ON&&Object.entries(explicit).some(([room,row])=>!room.startsWith('dorm')&&row.some((name,index)=>{
+     const primary=data.operators[intent[room]?.[index]??'']
+     return !!primary&&!primary.group&&primary.room===room&&primary.index===index&&primary.isHigh()&&
+      primary.replacement.includes(name)&&data.currentOperator(room,index)?.name===name
+    }))
+    if(retainedCover||Object.entries(mowerArrangementGroupTransitions(simulation,explicit)).some(([group,resting])=>resting&&returning.has(group))){
      const proof=task.previewReturnVeto??={conditions:[],names:[]}
      proof.conditions=[...new Set([...proof.conditions,condition])];proof.names=[...new Set([...proof.names,...model.conditionObservationNames[condition]!])]
     }

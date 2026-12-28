@@ -1,3 +1,4 @@
+import { createIncomeSegmentRecorder, timelineSamples } from './incomeSegments'
 import { incomeManufacturingCosts } from './incomeManufacturingCosts'
 import { runCalculationBridge } from './vendor/workbench/calculationBridge'
 import { incomeRequest } from './income'
@@ -18,8 +19,9 @@ import {
   schedulingSync
 } from './vendor/source.json'
 
-export function calculateIncome(plan, settings, onProgress) {
+export function calculateIncome(plan, settings, onProgress, recorder) {
   const { workspace, options } = incomeRequest(plan, settings)
+  if (recorder) options.simulationOptions.recordSegment = recorder.record
   const recruitment = createRecruitmentObservation(settings.warmupDays * 24)
   const dormRecovery = createDormRecoveryObservation(settings.warmupDays * 24)
   const clues = createClueObservation(
@@ -79,9 +81,19 @@ export function calculateIncome(plan, settings, onProgress) {
   }
   if (settings.weightMode === 'sanity')
     summary.sanity = calculateIncomeSanity(summary, settings.sanityValuation, simulation)
+  let timeline = simulation
+  let stability
+  if (recorder) {
+    const packet = recorder.finish()
+    const endpoints = []
+    const segments = timelineSamples(packet, simulation.assumptions.warmupHours, endpoints)
+    stability = incomeStability({ ...simulation, segments })
+    timeline = { ...simulation, segments: endpoints }
+    simulation.segments = packet
+  } else stability = incomeStability(simulation)
   return {
     success: true,
-    stability: incomeStability(simulation),
+    stability,
     initialConditions: { fiammettaMorale: MOWER_FIAMMETTA_INITIAL_MORALE },
     modelProvenance: {
       timingModel: production.assumptions.timingModel,
@@ -99,7 +111,7 @@ export function calculateIncome(plan, settings, onProgress) {
     eventLog: incomeEventLog(simulation),
     orderDistribution: incomeOrderDistribution(simulation),
     simulationReport: simulation,
-    timelineData: buildTimelineData(simulation),
+    timelineData: buildTimelineData(timeline),
     resources: production.sample,
     droneRooms: [
       ...new Set(
@@ -132,10 +144,15 @@ if (typeof self !== 'undefined' && typeof document === 'undefined') {
   self.onmessage = ({ data }) => {
     try {
       self.postMessage({ type: 'progress', progress: { label: '正在准备排班数据', fraction: 0 } })
-      const result = calculateIncome(data.plan, data.settings, (progress) =>
-        self.postMessage({ type: 'progress', progress })
+      const result = calculateIncome(
+        data.plan,
+        data.settings,
+        (progress) => self.postMessage({ type: 'progress', progress }),
+        createIncomeSegmentRecorder()
       )
-      self.postMessage({ type: 'complete', result })
+      const buffers =
+        result.simulationReport?.segments.blocks.map((block) => block.values.buffer) ?? []
+      self.postMessage({ type: 'complete', result }, buffers)
     } catch (error) {
       self.postMessage({ type: 'error', error: error.message || String(error) })
     }

@@ -64,6 +64,8 @@ export class MowerTask {
  coordinationRequestNames:string[]=[]
  coordinationCompletedRequestNames:string[]=[]
  coordinationAdmissionPlan?:MowerTaskPlan
+ /** A sibling departure finished these cover moves across a room return. */
+ completedCoverMoves?:MowerTaskPlan
  urgentRecoveryRequestNames:string[]=[]
  urgentRecoverySupportNames:string[]=[]
  urgentRecoveryReservedNames:string[]=[]

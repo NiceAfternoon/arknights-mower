@@ -163,3 +163,32 @@ it('leaves unknown material costs absent when an old result has no production re
   await saveIncomeArchive(data)
   expect((await loadIncomeArchive()).result.summary).toEqual(data.result.summary)
 })
+
+it('archives binary samples without expanding the session and restores the same editable rows', async () => {
+  const { createIncomeSegmentRecorder, restoreIncomeResult, pendingIncomePacket } =
+    await import('./incomeSegments')
+  const data = record()
+  const recorder = createIncomeSegmentRecorder()
+  const segment = {
+    start: 24,
+    end: 24 + 1e-7,
+    occupants: { room_1_1_1: 'A' },
+    bedOccupants: {},
+    morale: { A: -0 },
+    efficiencyPercent: { room_1_1: 100.005 }
+  }
+  recorder.record(segment)
+  data.result.simulationReport = { segments: recorder.finish() }
+  restoreIncomeResult(data.result)
+  const saving = saveIncomeArchive(reactive(data))
+  expect(pendingIncomePacket(data.result.simulationReport, 'segments')).toBeTruthy()
+  data.result.simulationReport.segments[0].morale.A = 99
+  await saving
+  expect(stored.result.simulationReport.segments.blocks[0].values).toBeInstanceOf(Blob)
+  const loaded = await loadIncomeArchive()
+  expect(pendingIncomePacket(loaded.result.simulationReport, 'segments')).toBeTruthy()
+  await saveIncomeArchive(loaded)
+  expect((await loadIncomeArchive()).result.simulationReport.segments).toStrictEqual([segment])
+  stored.result.simulationReport.segments.blocks[0].values = new Blob([new Uint8Array(3)])
+  await expect(loadIncomeArchive()).rejects.toThrow('分段')
+})

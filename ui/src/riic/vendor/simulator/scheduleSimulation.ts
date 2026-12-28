@@ -35,6 +35,8 @@ export interface ScheduleSimulationProgress {
 export interface ScheduleSimulationOptions {
  /** Read-only observation of each resolved interval, including warmup. */
  observeInterval?:(config:AppConfig,start:number,end:number,workHours:ReadonlyMap<string,number>)=>void
+ /** An optional external recorder consumes each observed row synchronously. */
+ recordSegment?:(segment:ScheduleSegment)=>void
  /** The complete-preview alpha scheduler requires an explicit opt-in. */
  schedulingModel?:'mower-default'|'mower-alpha'
  productionWeights?:import('../domain/productionWeights').ProductionWeights
@@ -144,9 +146,10 @@ export function simulateSchedule(schedule:CompiledSchedule,options:ScheduleSimul
  for(const [kind,table] of Object.entries({consumption:options.consumptionOverrides,recovery:options.recoveryOverrides,initialWorkHours:options.initialWorkHours,atmosphere:options.atmosphereByRoom}))for(const value of Object.values(table??{}))if(!Number.isFinite(value)||(kind!=='consumption'&&value<0))throw new Error(`Invalid ${kind} override`)
  const warmupModel=options.warmupModel??'continuous'
  if(!['continuous','hourly'].includes(warmupModel))throw new Error('Invalid warmup model')
+ const {recordSegment,...reportedOptions}=options
  const report:ScheduleSimulationReport={schemaVersion:1,engine:'mower-morale-v1',success:false,elapsedHours:0,observedHours:0,
   assumptions:{dormFreeFillModel:'neutral-filler-v1',moodControlStrategyVersion:'ordinary-threshold-v1',predictiveMoodControl:schedule.assumptions.predictiveMoodControl??false,schedulingModel,sampleHours,warmupHours,maxStepHours,warmupModel,restingThreshold:schedule.assumptions.restingThreshold??.65,operationDurationHours:0,dormAtmosphere:'各宿舍默认等级上限；可逐室覆盖',singleRecoveryTarget:'先检查单回资格；禁止自身和菲亚梅塔，单回技能持有者仅在唯一待恢复候选时合格；有效普通目标保持至失效，重选按最低心情和槽位顺序'},
-  inputs:{schedule:structuredClone(schedule),options:structuredClone({...options,observeInterval:undefined})},operators:[],rooms:[],events:[],segments:[],diagnostics:[]}
+  inputs:{schedule:structuredClone(schedule),options:structuredClone({...reportedOptions,observeInterval:undefined})},operators:[],rooms:[],events:[],segments:[],diagnostics:[]}
  const diagnostic=(code:string,message:string)=>{if(!report.diagnostics.some(d=>d.code===code&&d.message===message))report.diagnostics.push({code,message})}
  if(options.production?.inventoryMode==='finite')diagnostic('FINITE_INVENTORY_MODEL','使用预设初始库存；从预热开始连续扣料、收取和交付，采样时不重置。日均外源材料按时间补入且不计收益；是否允许材料负余额由本次亏空设置决定。回收站随机材料未计入物品库存。')
  for(const d of schedule.diagnostics)diagnostic(d.code,d.message)
@@ -540,7 +543,11 @@ export function simulateSchedule(schedule:CompiledSchedule,options:ScheduleSimul
     if(cached){if(cached.hasOccupants)r.occupiedHours+=dt;cached.team.hours+=dt}
    }
    report.observedHours+=dt
-   if(options.recordSegments)report.segments.push({start:state.time,end:state.time+dt,occupants:{...state.occupants},bedOccupants:{...state.bedOccupants},morale:{...state.morale},efficiencyPercent:eff})
+   if(options.recordSegments){
+    const row={start:state.time,end:state.time+dt,occupants:{...state.occupants},bedOccupants:{...state.bedOccupants},morale:{...state.morale},efficiencyPercent:eff}
+    if(recordSegment)recordSegment(row)
+    else report.segments.push(row)
+   }
   }
   options.observeInterval?.(frame(dt/2).config,state.time,state.time+dt,new Map([...entered].map(([id,session])=>[id,Math.max(0,state.time-session.time)])))
   production?.advance(dt,frame(dt/2))

@@ -1,3 +1,5 @@
+import type {MowerShiftModel} from './mowerShiftCycle'
+import {validateMowerCoordinationSupport} from './mowerAlphaExhaustSupport'
 import {restingThresholdFor} from './mowerOperatorState'
 import {projectMowerArrangements} from './mowerObservations'
 import type {MowerDependencyReturnAdmission} from './mowerTaskDerivation'
@@ -213,6 +215,59 @@ function resting(data:MowerSchedulingData,queue:MowerTaskQueue,options:MowerRest
  }
  if(Object.keys(plan).length){const task=new MowerTask({plan,type:T.SHIFT_OFF});task.ordinaryCoordination=ordinaryRequests.length>0;task.coordinationRequestNames=ordinaryRequests;task.timeMicros=data.nowMicros;queue.tasks.push(task)}
  return plan
+}
+// A cover can be claimed by several ordinary requests in one planning pass.
+// An in-flight departure may finish another request's entire handoff while
+// that request is queued. Only a confirmed move counts, not a matching slot
+// in a preview. Recheck the occupants again at dispatch after replanning.
+export function mowerCoverMovesCompleted(data:MowerSchedulingData,task:MowerTask,completed:MowerTaskPlan,positions?:Record<string,[string,number]>):boolean {
+ if(task.type!==T.SELF_CORRECTION||!task.ordinaryCoordination||!task.exhaustSupport||task.coordinationRequestNames.length!==1)return false
+ if(task.retainsExecution||task.arrangementStarted||task.backupShiftActive||task.productShiftLocked||task.backupExplicitSlots.size||task.backupShiftIntent||task.backupGroupRequest||task.coordinationAdmissionPlan||task.dormRecoveryRestore.length||task.urgentRecoveryRequestNames.length)return false
+ let moved=false
+ for(const [room,row] of Object.entries(task.plan))for(const [index,name] of row.entries()){
+  if(name==='Current')continue
+  const cover=data.currentOperator(room,index)
+  if(completed[room]?.[index]!==name||room.startsWith('dorm')||!cover||cover.isHigh()||cover.name!==name)return false
+  const before=positions?.[name]
+  if(positions&&(!before||before[0]===room&&before[1]===index))return false
+  moved=true
+ }
+ return moved
+}
+/**
+ * Moving an occupied cover through an artificial idle state may itself trigger
+ * an explicit backup that puts it straight back. Propose one complete shift
+ * only when the cover has a unique destination in the requesting group.
+ * The ordinary shift preview still owns all admission and execution checks.
+ */
+export function planMowerConditionalDeparture(data:MowerSchedulingData,task:MowerTask,model:MowerShiftModel,members:string[],options:MowerRestingOptions):MowerTaskPlan|undefined {
+ if(!task.ordinaryCoordination||task.type!==T.SELF_CORRECTION||task.coordinationRequestNames.length!==1||task.retainsExecution||task.backupExplicitSlots.size||task.dormRecoveryRestore.length||!model.explicitTasks)return
+ const edits=Object.entries(task.plan).flatMap(([room,row])=>row.flatMap((name,index)=>name==='Current'?[]:[{room,index,name}]))
+ if(!edits.length)return
+ const released=projectMowerArrangements(data,[task.plan])
+ const triggers=(projected:MowerSchedulingData)=>{
+  const conditions=model.select?.(projected).conditions??model.evaluate(projected)
+  return conditions.some((active,i)=>active&&!data.planConditions[i]&&edits.some(({room,index})=>{
+   const cover=data.currentOperator(room,index)
+   return !!cover&&model.explicitTasks?.[i]?.[room]?.[index]===cover.name
+  }))
+ }
+ if(!triggers(released)||!validateMowerCoordinationSupport(data,task.plan,members,options))return
+ const plan=planMowerOrdinarySupportAdmission(released,task.coordinationRequestNames,options)
+ if(!plan)return
+ for(const {room,index,name} of edits){
+  const cover=data.currentOperator(room,index),next=data.operators[name]
+  if(room.startsWith('dorm')||!cover||cover.isHigh()||!next||next.isHigh()||next.name===cover.name||next.currentRoom&&!next.isResting())return
+  if(plan[room]&&plan[room]![index]!=='Current')return
+  const destinations=Object.entries(plan).flatMap(([room,row])=>row.flatMap((value,i)=>value===cover.name?[{room,i}]:[]))
+  if(destinations.length!==1)return
+  const destination=destinations[0]!,owner=data.currentOperator(destination.room,destination.i)
+  if(!owner||!members.includes(owner.name)||!owner.replacement.includes(cover.name)||destination.room.startsWith('dorm'))return
+  ;(plan[room]??=Array(data.plan[room]!.length).fill('Current'))[index]=name
+ }
+ const together=projectMowerArrangements(data,[plan])
+ commitMowerGroupShifts(together,mowerArrangementGroupTransitions(data,plan))
+ if(!triggers(together))return plan
 }
 export function mowerTryReorder(data:MowerSchedulingData,newPlan:MowerTaskPlan,options:Pick<MowerRestingOptions,'tasks'|'retainedTasks'|'reservedNames'|'reservedSlots'>={}):MowerTaskPlan|undefined {
  const retained=mowerDormTaskReservations(data,retainedRecoveryTasks(options))

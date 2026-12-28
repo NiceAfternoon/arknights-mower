@@ -46,7 +46,7 @@ import {MowerTask,MowerTaskQueue,MOWER_TASK_TYPES as T,toMowerMicros,fromMowerMi
 import {executeMowerTaskArrangementSteps,type MowerRoomReturn,type MowerBackupResult} from './mowerTaskExecutor'
 import {projectMowerArrangements,invalidateMowerDormTime,mowerUpdateDetail,mowerRefreshDormTime,mowerCorrectDorm,mowerRoomReadIndexes,shouldMowerReadMood,mowerHasMeasuredDormDeparture} from './mowerObservations'
 import {mowerIsDormReplacement,mowerNotValid,planMowerCorrection,prepareMowerCorrectionRecovery,planMowerReturnRecovery,refreshMowerDerivedCorrection} from './mowerCorrection'
-import {planMowerOrdinary,planMowerOrdinarySupportAdmission,mowerGetRestingPlan,mowerTryReorder,mowerPlanningHasNearTask} from './mowerOrdinaryPlanning'
+import {mowerCoverMovesCompleted,planMowerConditionalDeparture,planMowerOrdinary,planMowerOrdinarySupportAdmission,mowerGetRestingPlan,mowerTryReorder,mowerPlanningHasNearTask} from './mowerOrdinaryPlanning'
 import {planMowerMetadata,mowerRestUnitKey} from './mowerMetadata'
 import {mowerReplacementDependencyNames,mowerReplacementReservations,planMowerPreferredReplacementRestore,mowerCoordinationRequestFulfilled} from './mowerReplacementCoordination'
 import {reconcileMowerUrgentRecovery,mowerSupportRequestMatches,mowerUrgentPendingSupporters,recordMowerUrgentSupport,recordMowerUrgentRecovery,inheritMowerUrgentRecovery} from './mowerUrgentRecovery'
@@ -763,7 +763,16 @@ export function settleMowerSource(s:RuntimeState,rates:RuntimeRates,onPhase?:(ph
   const fiaRestore=theoretical?queue.tasks.find(t=>t.fiaRestoration&&!t.executionFailure&&t.timeMicros<=getMowerSourceRuntime(s).data.nowMicros):undefined
   const selected=runningPhase?undefined:running?.task??fiaRestore??queue.find()
   let task=selected&&(running||selected.timeMicros<=getMowerSourceRuntime(s).data.nowMicros)?selected:undefined
-  if(!task&&!runningPhase)break
+  if(!task&&!runningPhase){
+   // A queue-only operation (for example, reading a working cover) can
+   // change an observation after parking a return without running the
+   // planning phase below. Drain that release before claiming quiescence.
+   if(source.waitingRecovery?.length&&resumeMowerPreviewRecovery(source)){
+    queue.sort()
+    continue
+   }
+   break
+  }
   if(!running&&!runningPhase){mowerCorrectDorm(getMowerSourceRuntime(s).data);backup('BEGINNING',task)}
   let data=getMowerSourceRuntime(s).data
   if(task&&!running&&!runningPhase)task=mowerMoodLimitGroupReturn(data,task,queue.tasks,s.config.mowerTaskScheduling)??task
@@ -804,7 +813,21 @@ export function settleMowerSource(s:RuntimeState,rates:RuntimeRates,onPhase?:(ph
      const support=names.length?planMowerExhaustSupport(data,names,options()):{}
      // A failed replan cannot complete the existing handoff. Its saved plan
      // still passes full backup preparation and admission below before execution.
+     const completed=task.completedCoverMoves
+     delete task.completedCoverMoves
      if(support!==undefined)task.plan=support
+     else if(completed&&mowerCoverMovesCompleted(data,task,completed)){
+      // Only retire the spent cover move. The group is still eligible for
+      // ordinary planning and has not been granted a departure or a bed.
+      queue.consume(task);delete source.activeTask;continue
+     }
+     if(support&&s.mowerShiftModel){
+      const departure=planMowerConditionalDeparture(data,task,s.mowerShiftModel,names,options())
+      if(departure){
+       task.type=T.SHIFT_OFF;task.plan=departure;task.exhaustSupport=false
+       delete task.coordinationAdmissionPlan
+      }
+     }
      if(task.backupShiftIntent)task.backupShiftIntent=structuredClone(task.plan)
      task.groupShiftTransitions=mowerArrangementGroupTransitions(data,task.plan)
     }
@@ -1035,7 +1058,15 @@ export function settleMowerSource(s:RuntimeState,rates:RuntimeRates,onPhase?:(ph
      for(const op of Object.values(actual.operators))if(op.isHigh()&&!op.room.startsWith('dorm')){
       const old=positions[op.name];if(!old)continue
       if(old[0]&&!old[0].startsWith('dorm')&&op.isResting())off.push(op.name)
-      if((old[0]!==op.room||old[1]!==op.index)&&op.currentRoom===op.room&&op.currentIndex===op.index)on.push(op.name)
+      if((old[0]!==op.room||old[1]!==op.index)&&op.currentRoom===op.room&&op.currentIndex===op.index){
+       on.push(op.name)
+       if(task.type===T.SHIFT_ON&&op.group&&old[0].startsWith('dorm')&&actual.isGroupShiftAnchor(op))actual.recentShiftOnByRestUnit.set(mowerRestUnitKey(op),actual.nowMicros)
+      }
+     }
+     if(running&&task.type===T.SHIFT_OFF&&task.ordinaryCoordination){
+      for(const pending of queue.tasks)if(pending!==task&&mowerCoverMovesCompleted(actual,pending,intent,positions)){
+       pending.completedCoverMoves=structuredClone(pending.plan)
+      }
      }
      recordMowerUrgentSupport(actual,task,queue.tasks,positions)
      recordMowerUrgentRecovery(actual,task,queue.tasks)
